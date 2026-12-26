@@ -51,6 +51,7 @@ interface Viewport3DProps {
   ) => void;
   onTriggerMotionUpload: () => void;
   onNotify: (msg: string) => void;
+  paused?: boolean;
 }
 
 function createBackdropGradientStyle(preset: SceneSettings['backdrop']): string {
@@ -79,6 +80,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onPaint3DStroke,
     onTriggerMotionUpload,
     onNotify,
+    paused = false,
   },
   ref
 ) {
@@ -86,6 +88,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hoveredPanel, setHoveredPanel] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const pausedRef = useRef(paused);
+  const texturesDirtyRef = useRef(false);
+  const rafIdRef = useRef(0);
+  const animateFnRef = useRef<(() => void) | null>(null);
+  const updateSizeFnRef = useRef<(() => void) | null>(null);
+  pausedRef.current = paused;
 
   const threeRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -458,12 +466,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     threeRef.current = state;
 
     const updateSize = () => {
-      const w = Math.max(10, container.clientWidth);
-      const h = Math.max(10, container.clientHeight);
+      if (container.clientWidth < 10 || container.clientHeight < 10) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
+    updateSizeFnRef.current = updateSize;
     updateSize();
     if (camera.aspect < 0.85) {
       applyCameraPreset('hero', true);
@@ -539,9 +549,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     canvas.addEventListener('pointerup', handlePointerUp);
     canvas.addEventListener('pointerleave', () => setHoveredPanel(null));
 
-    let rafId = 0;
     const animate = () => {
-      rafId = requestAnimationFrame(animate);
+      if (pausedRef.current) {
+        rafIdRef.current = 0;
+        return;
+      }
+      rafIdRef.current = requestAnimationFrame(animate);
       const now = performance.now();
       const dt = Math.min(0.05, (now - state.lastFrameMs) / 1000);
       state.lastFrameMs = now;
@@ -577,10 +590,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       controls.update();
       renderer.render(threeScene, camera);
     };
-    animate();
+    animateFnRef.current = animate;
+    if (!pausedRef.current) animate();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = 0;
+      }
+      animateFnRef.current = null;
+      updateSizeFnRef.current = null;
       ro.disconnect();
       canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('pointermove', handlePointerMove);
@@ -678,6 +697,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const win = window as Window & {
       __LOOM_DIAG__?: {
         measure: () => unknown;
+        isPaused: () => boolean;
         setPose: (pose: MotionPoseId, playing?: boolean) => void;
         setCamera: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => void;
         stepFrames: (count: number) => void;
@@ -696,6 +716,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           ...ctx.garment.clothController.measureDiagnostics(),
         };
       },
+      isPaused: () => pausedRef.current,
       setPose: (pose: MotionPoseId, playing = false) => {
         onUpdateScene({ pose, motionPlaying: playing });
       },
@@ -792,10 +813,45 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.garment.clothController.setMaterial(mat);
   }, [scene.channelView, scene.garment, scene.collar]);
 
-  // Upload composited CanvasTextures to GPU
+  // Pause/resume rAF loop & flush deferred GPU textures on resume
   useEffect(() => {
+    pausedRef.current = paused;
+    const ctx = threeRef.current;
+    if (paused) {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = 0;
+      }
+      return;
+    }
+    if (!ctx) return;
+    updateSizeFnRef.current?.();
+    if (texturesDirtyRef.current) {
+      texturesDirtyRef.current = false;
+      ctx.colorTex.image = textureTargets.color;
+      ctx.roughTex.image = textureTargets.roughness;
+      ctx.metalTex.image = textureTargets.metallic;
+      ctx.bumpTex.image = textureTargets.bump;
+      ctx.colorTex.needsUpdate = true;
+      ctx.roughTex.needsUpdate = true;
+      ctx.metalTex.needsUpdate = true;
+      ctx.bumpTex.needsUpdate = true;
+    }
+    ctx.lastFrameMs = performance.now();
+    if (!rafIdRef.current && animateFnRef.current) {
+      animateFnRef.current();
+    }
+  }, [paused, textureTargets]);
+
+  // Upload composited CanvasTextures to GPU (deferred while paused on mobile 2D)
+  useEffect(() => {
+    if (paused) {
+      texturesDirtyRef.current = true;
+      return;
+    }
     const ctx = threeRef.current;
     if (!ctx) return;
+    texturesDirtyRef.current = false;
     ctx.colorTex.image = textureTargets.color;
     ctx.roughTex.image = textureTargets.roughness;
     ctx.metalTex.image = textureTargets.metallic;
@@ -804,7 +860,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.roughTex.needsUpdate = true;
     ctx.metalTex.needsUpdate = true;
     ctx.bumpTex.needsUpdate = true;
-  }, [textureTargets, textureVersion]);
+  }, [textureTargets, textureVersion, paused]);
 
   const channelOptions: Array<{ id: ChannelView; label: string }> = [
     { id: 'material', label: 'PBR' },

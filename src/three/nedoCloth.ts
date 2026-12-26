@@ -5,6 +5,7 @@ import type { MannequinBones } from './mannequinRig';
 import {
   buildBoneFittedColliders,
   buildMannequinBodyField,
+  closestPointOnTri,
   closestTriSegment,
   conformGarmentToBodyField,
   countNonManifoldEdges,
@@ -74,9 +75,24 @@ interface SlaveRingTwin {
   parentBoneIdx: Int32Array;
 }
 
+interface SurfaceSlaveTwin {
+  name: string;
+  skinnedMesh: THREE.SkinnedMesh;
+  simMesh: THREE.Mesh;
+  simGeo: THREE.BufferGeometry;
+  triA: Int32Array;
+  triB: Int32Array;
+  triC: Int32Array;
+  baryU: Float32Array;
+  baryV: Float32Array;
+  baryW: Float32Array;
+  normalHeight: Float32Array;
+}
+
 const PRIMARY_SIM_PANELS = new Set(['front', 'back', 'shoulders', 'leftSleeve', 'rightSleeve']);
 const SLAVE_RING_PANELS = new Set(['hem', 'leftCuff', 'rightCuff']);
-const FABRIC_THICK = 0.0060; // 6.0mm tight athletic fabric clearance
+const SURFACE_SLAVE_PANELS = new Set(['placket']);
+const FABRIC_THICK = 0.0075; // 7.5mm athletic clearance preventing shoulder/bicep/leg clipping
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 const smoothstep = (e0: number, e1: number, x: number): number => {
@@ -99,7 +115,7 @@ export interface ClothDiagnostics extends ClothBodyMetrics {
  * - Real `nedo-web-sim` WebGPU neural solver when a WebGPU adapter exists
  * - Analytic triangle-vs-capsule (`closestTriSegment`) XPBD-NeDO CPU fallback
  * - `bodyField` tailored shrink-wrap + zero-intersection spawn guard
- * - Smoothly conformed collar SkinnedMesh + slave-bound hem and cuff rings
+ * - Seam-locked live collar twin, barycentric surface-locked zipper/placket slave & hem/cuff rings
  */
 export class NeDOClothController {
   private root: THREE.Group;
@@ -109,11 +125,21 @@ export class NeDOClothController {
   private minSimY = 0.82;
   private panelTwins: PanelTwin[] = [];
   private slaveTwins: SlaveRingTwin[] = [];
+  private surfaceSlaves: SurfaceSlaveTwin[] = [];
   private collarMesh: THREE.SkinnedMesh | null = null;
+  private collarSimMesh: THREE.Mesh | null = null;
+  private collarSimGeo: THREE.BufferGeometry | null = null;
   private collarBasePos: Float32Array | null = null;
+  private collarRingAnchor: Int32Array | null = null;
+  private collarRingBoneIdx: Int32Array | null = null;
+  private collarLocalOffset: Float32Array | null = null;
+  private collarStride = 15;
+  private collarRingCount = 0;
+  private collarIsOpen = false;
   private activeMannequinMesh: THREE.SkinnedMesh | null = null;
 
   private simCount = 0;
+  private rawBasePos!: Float32Array;
   private basePos!: Float32Array;
   private simPos!: Float32Array;
   private prevPos!: Float32Array;
@@ -348,6 +374,7 @@ export class NeDOClothController {
 
     this.simCount = simPositionsList.length / 3;
     this.basePos = new Float32Array(simPositionsList);
+    this.rawBasePos = new Float32Array(simPositionsList);
     this.simPos = new Float32Array(simPositionsList);
     this.prevPos = new Float32Array(simPositionsList);
     this.vel = new Float32Array(this.simCount * 3);
@@ -401,14 +428,20 @@ export class NeDOClothController {
 
       let nearCollar = false;
       if (collarPos && y > 1.24) {
-        for (let k = 0; k < collarPos.count; k += 2) {
-          const dx = x - collarPos.getX(k);
-          const dy = y - collarPos.getY(k);
-          const dz = z - collarPos.getZ(k);
-          if (dx * dx + dy * dy + dz * dz < 0.018 * 0.018) {
-            nearCollar = true;
-            break;
+        const stride = this.collarStride;
+        const rings = Math.floor(collarPos.count / stride);
+        for (let r = 0; r < rings; r++) {
+          for (const jOff of [0, stride - 1]) {
+            const k = r * stride + jOff;
+            const dx = x - collarPos.getX(k);
+            const dy = y - collarPos.getY(k);
+            const dz = z - collarPos.getZ(k);
+            if (dx * dx + dy * dy + dz * dz < 0.022 * 0.022) {
+              nearCollar = true;
+              break;
+            }
           }
+          if (nearCollar) break;
         }
       }
 
@@ -424,21 +457,22 @@ export class NeDOClothController {
         const isShoulder = (flags & 2) !== 0;
         if (isSleeve && (flags & 3) === 0) {
           const armFade = smoothstep(0.27, 0.175, Math.abs(x));
-          this.tetherW[i] = armFade * 0.14;
-          this.maxDev[i] = 0.045;
+          this.tetherW[i] = armFade * 0.10;
+          this.maxDev[i] = 0.065;
           if (armFade > 0.08) {
             springIdxList.push(i);
-            springKList.push(140 * armFade);
+            springKList.push(110 * armFade);
           }
         } else if (isShoulder || y > 1.38) {
-          this.tetherW[i] = 0.14;
-          this.maxDev[i] = 0.032;
+          this.tetherW[i] = 0.09;
+          this.maxDev[i] = 0.048;
           springIdxList.push(i);
-          springKList.push(isShoulder ? 220 : 165);
+          springKList.push(isShoulder ? 155 : 130);
         } else if (metrics.skirtStartY !== undefined && y < metrics.skirtStartY) {
-          // Generous loose drape for skirts, gamis, ballgowns & robes
-          this.tetherW[i] = 0.04 * smoothstep(minSimY, metrics.skirtStartY, y);
-          this.maxDev[i] = 0.11;
+          // Generous loose drape for skirts, gamis, ballgowns & robes so legs swing freely
+          const skirtFrac = smoothstep(metrics.skirtStartY, minSimY, y);
+          this.tetherW[i] = 0.025 * (1 - skirtFrac);
+          this.maxDev[i] = 0.10 + skirtFrac * 0.42;
         } else {
           const torsoFade = smoothstep(0.45, 0.88, yNorm);
           this.tetherW[i] = torsoFade * 0.14;
@@ -473,7 +507,8 @@ export class NeDOClothController {
         if (dSq < bestDSq) { bestDSq = dSq; best = a; }
       }
       this.lraAnchor[i] = best;
-      this.lraMaxDist[i] = Math.sqrt(bestDSq) * 1.018;
+      const lraSlack = metrics.skirtStartY !== undefined && iy < metrics.skirtStartY ? 1.12 : 1.018;
+      this.lraMaxDist[i] = Math.sqrt(bestDSq) * lraSlack;
     }
 
     // Build welded adjacency + structural edges + opposite-triangle bending hinges
@@ -526,8 +561,10 @@ export class NeDOClothController {
     this.bendLambda = new Float32Array(bendsA.length);
 
     this.recomputeRestLengths();
+    this.recomputeSmoothSimNormals(this.basePos, this.restNormals);
+    this.simNormals.set(this.restNormals);
 
-    // Bind slave border rings (collar, hem, leftCuff, rightCuff)
+    // Bind slave border rings (hem, leftCuff, rightCuff)
     this.bones.hips.updateMatrixWorld(true);
     const invBoneBind = this.bones.all.map((b) => new THREE.Matrix4().copy(b.matrixWorld).invert());
 
@@ -614,11 +651,193 @@ export class NeDOClothController {
       });
     }
 
-    this.recomputeSmoothSimNormals(this.basePos, this.restNormals);
-    this.simNormals.set(this.restNormals);
+    // Bind barycentric surface-locked slaves (zipper / placket) to live front-center cloth triangles
+    const surfaceMeshes = paintableMeshes.filter((m) => SURFACE_SLAVE_PANELS.has(m.name));
+    if (surfaceMeshes.length > 0) {
+      const frontTris: number[] = [];
+      for (let t = 0; t < this.simTris.length; t += 3) {
+        const ta = this.simTris[t];
+        const tb = this.simTris[t + 1];
+        const tc = this.simTris[t + 2];
+        const f = this.simPartFlags[ta] | this.simPartFlags[tb] | this.simPartFlags[tc];
+        if ((f & 1) === 0) continue;
+        const avgX = (this.basePos[ta * 3] + this.basePos[tb * 3] + this.basePos[tc * 3]) / 3;
+        const avgZ = (this.basePos[ta * 3 + 2] + this.basePos[tb * 3 + 2] + this.basePos[tc * 3 + 2]) / 3;
+        if (avgZ > -0.02 && Math.abs(avgX) < 0.09) frontTris.push(t);
+      }
+
+      for (const skMesh of surfaceMeshes) {
+        const srcGeo = skMesh.geometry;
+        const posAttr = srcGeo.attributes.position as THREE.BufferAttribute;
+        const count = posAttr.count;
+        const triA = new Int32Array(count);
+        const triB = new Int32Array(count);
+        const triC = new Int32Array(count);
+        const baryU = new Float32Array(count);
+        const baryV = new Float32Array(count);
+        const baryW = new Float32Array(count);
+        const normalHeight = new Float32Array(count);
+
+        for (let i = 0; i < count; i++) {
+          const px = posAttr.getX(i);
+          const py = posAttr.getY(i);
+          const pz = posAttr.getZ(i);
+          let bestT = frontTris[0] ?? 0;
+          let bestDSq = Infinity;
+          let bestU = 1, bestV = 0, bestW = 0;
+          let bestCx = 0, bestCy = 0, bestCz = 0;
+
+          for (let k = 0; k < frontTris.length; k++) {
+            const t = frontTris[k];
+            const ia = this.simTris[t] * 3;
+            const ib = this.simTris[t + 1] * 3;
+            const ic = this.simTris[t + 2] * 3;
+            const [cx, cy, cz, u, v, w] = closestPointOnTri(
+              px, py, pz,
+              this.basePos[ia], this.basePos[ia + 1], this.basePos[ia + 2],
+              this.basePos[ib], this.basePos[ib + 1], this.basePos[ib + 2],
+              this.basePos[ic], this.basePos[ic + 1], this.basePos[ic + 2]
+            );
+            const dSq = (px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2;
+            if (dSq < bestDSq) {
+              bestDSq = dSq;
+              bestT = t;
+              bestU = u; bestV = v; bestW = w;
+              bestCx = cx; bestCy = cy; bestCz = cz;
+            }
+          }
+
+          const a = this.simTris[bestT];
+          const b = this.simTris[bestT + 1];
+          const c = this.simTris[bestT + 2];
+          triA[i] = a; triB[i] = b; triC[i] = c;
+          baryU[i] = bestU; baryV[i] = bestV; baryW[i] = bestW;
+
+          const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+          let nx = this.restNormals[a3] * bestU + this.restNormals[b3] * bestV + this.restNormals[c3] * bestW;
+          let ny = this.restNormals[a3 + 1] * bestU + this.restNormals[b3 + 1] * bestV + this.restNormals[c3 + 1] * bestW;
+          let nz = this.restNormals[a3 + 2] * bestU + this.restNormals[b3 + 2] * bestV + this.restNormals[c3 + 2] * bestW;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          const proj = (px - bestCx) * nx + (py - bestCy) * ny + (pz - bestCz) * nz;
+          normalHeight[i] = clamp(proj, 0.0012, 0.010);
+        }
+
+        const simGeo = new THREE.BufferGeometry();
+        simGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(posAttr.array), 3));
+        simGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(srcGeo.attributes.normal.array), 3));
+        simGeo.setAttribute('uv', srcGeo.attributes.uv.clone());
+        if (srcGeo.attributes.color) simGeo.setAttribute('color', srcGeo.attributes.color.clone());
+        if (srcGeo.index) simGeo.setIndex(srcGeo.index.clone());
+
+        const simMesh = new THREE.Mesh(simGeo, skMesh.material);
+        simMesh.name = `${skMesh.name}_cloth`;
+        simMesh.userData.panel = skMesh.name;
+        simMesh.castShadow = true;
+        simMesh.receiveShadow = true;
+        simMesh.frustumCulled = false;
+        simMesh.visible = false;
+        this.root.add(simMesh);
+
+        this.surfaceSlaves.push({
+          name: skMesh.name,
+          skinnedMesh: skMesh,
+          simMesh,
+          simGeo,
+          triA,
+          triB,
+          triC,
+          baryU,
+          baryV,
+          baryW,
+          normalHeight,
+        });
+      }
+    }
+
+    // Bind seam-locked live collar twin so collar tracks conformed/posed pinned neckline anchors 1:1
+    if (collarMesh && collarPos) {
+      const stride = this.collarStride;
+      const ringCount = Math.floor(collarPos.count / stride);
+      this.collarRingCount = ringCount;
+      if (ringCount >= 4) {
+        const lastStart = (ringCount - 1) * stride;
+        const dOpen = Math.hypot(
+          collarPos.getX(0) - collarPos.getX(lastStart),
+          collarPos.getY(0) - collarPos.getY(lastStart),
+          collarPos.getZ(0) - collarPos.getZ(lastStart)
+        );
+        this.collarIsOpen = dOpen > 0.01;
+
+        const ringAnchor = new Int32Array(ringCount);
+        const ringBoneIdx = new Int32Array(ringCount);
+        const localOffset = new Float32Array(ringCount * stride * 3);
+        const anchorCandidates = this.pinnedIndices;
+
+        for (let r = 0; r < ringCount; r++) {
+          const baseV = r * stride;
+          const bx = collarPos.getX(baseV);
+          const by = collarPos.getY(baseV);
+          const bz = collarPos.getZ(baseV);
+          let bestA = anchorCandidates[0] ?? 0;
+          let bestDSq = Infinity;
+          for (let k = 0; k < anchorCandidates.length; k++) {
+            const s = anchorCandidates[k];
+            const dx = bx - this.basePos[s * 3];
+            const dy = by - this.basePos[s * 3 + 1];
+            const dz = bz - this.basePos[s * 3 + 2];
+            const dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq < bestDSq) { bestDSq = dSq; bestA = s; }
+          }
+          ringAnchor[r] = bestA;
+          const bIdx = this.simSkinIdx[bestA * 4];
+          ringBoneIdx[r] = bIdx;
+          const ax = this.basePos[bestA * 3];
+          const ay = this.basePos[bestA * 3 + 1];
+          const az = this.basePos[bestA * 3 + 2];
+          for (let j = 0; j < stride; j++) {
+            const vi = baseV + j;
+            const ox = collarPos.getX(vi) - ax;
+            const oy = collarPos.getY(vi) - ay;
+            const oz = collarPos.getZ(vi) - az;
+            const mag = Math.hypot(ox, oy, oz);
+            if (mag > 1e-6) {
+              const off = new THREE.Vector3(ox, oy, oz).transformDirection(invBoneBind[bIdx]).multiplyScalar(mag);
+              localOffset[vi * 3] = off.x;
+              localOffset[vi * 3 + 1] = off.y;
+              localOffset[vi * 3 + 2] = off.z;
+            }
+          }
+        }
+
+        const cSrc = collarMesh.geometry;
+        const cSimGeo = new THREE.BufferGeometry();
+        cSimGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(collarPos.array), 3));
+        cSimGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(cSrc.attributes.normal.array), 3));
+        cSimGeo.setAttribute('uv', cSrc.attributes.uv.clone());
+        if (cSrc.attributes.color) cSimGeo.setAttribute('color', cSrc.attributes.color.clone());
+        if (cSrc.index) cSimGeo.setIndex(cSrc.index.clone());
+
+        const cSimMesh = new THREE.Mesh(cSimGeo, collarMesh.material);
+        cSimMesh.name = 'collar_cloth';
+        cSimMesh.userData.panel = 'collar';
+        cSimMesh.castShadow = true;
+        cSimMesh.receiveShadow = true;
+        cSimMesh.frustumCulled = false;
+        cSimMesh.visible = false;
+        this.root.add(cSimMesh);
+
+        this.collarRingAnchor = ringAnchor;
+        this.collarRingBoneIdx = ringBoneIdx;
+        this.collarLocalOffset = localOffset;
+        this.collarSimGeo = cSimGeo;
+        this.collarSimMesh = cSimMesh;
+      }
+    }
   }
 
   private recomputeRestLengths(): void {
+    const metrics = GARMENT_METRICS[this.garment];
     for (let e = 0; e < this.edgeA.length; e++) {
       const ia = this.edgeA[e] * 3;
       const ib = this.edgeB[e] * 3;
@@ -646,13 +865,16 @@ export class NeDOClothController {
         this.basePos[i * 3 + 1] - this.basePos[a * 3 + 1],
         this.basePos[i * 3 + 2] - this.basePos[a * 3 + 2]
       );
-      this.lraMaxDist[i] = d * 1.018;
+      const lraSlack = metrics.skirtStartY !== undefined && this.basePos[i * 3 + 1] < metrics.skirtStartY ? 1.12 : 1.018;
+      this.lraMaxDist[i] = d * lraSlack;
     }
   }
 
   setMaterial(mat: THREE.Material): void {
     for (const tw of this.panelTwins) tw.simMesh.material = mat;
     for (const sl of this.slaveTwins) sl.simMesh.material = mat;
+    for (const sf of this.surfaceSlaves) sf.simMesh.material = mat;
+    if (this.collarSimMesh) this.collarSimMesh.material = mat;
   }
 
   getClothRaycastOverrides(): THREE.Mesh[] {
@@ -660,6 +882,8 @@ export class NeDOClothController {
     const out: THREE.Mesh[] = [];
     for (const tw of this.panelTwins) out.push(tw.simMesh);
     for (const sl of this.slaveTwins) out.push(sl.simMesh);
+    for (const sf of this.surfaceSlaves) out.push(sf.simMesh);
+    if (this.collarSimMesh) out.push(this.collarSimMesh);
     return out;
   }
 
@@ -756,7 +980,7 @@ export class NeDOClothController {
   private conformRestToBody(mannequinMesh: THREE.SkinnedMesh): void {
     const metrics = GARMENT_METRICS[this.garment];
     const bodyField = buildMannequinBodyField(mannequinMesh, this.bones);
-    this.simPos.set(this.basePos);
+    this.simPos.set(this.rawBasePos);
     conformGarmentToBodyField(
       this.simPos,
       this.simTris,
@@ -770,7 +994,7 @@ export class NeDOClothController {
       }
     );
 
-    // Light final capsule clearance pass (6.0mm margin matching FABRIC_THICK)
+    // Light final capsule clearance pass matching FABRIC_THICK
     this.tmpInvRoot.copy(this.root.matrixWorld).invert();
     updateBoneFittedCapsules(this.capsules, this.bones, this.tmpInvRoot, FABRIC_THICK, true);
     for (let i = 0; i < this.simCount; i++) {
@@ -778,6 +1002,8 @@ export class NeDOClothController {
     }
 
     this.basePos.set(this.simPos);
+    this.recomputeSmoothSimNormals(this.basePos, this.restNormals);
+    this.simNormals.set(this.restNormals);
 
     for (const tw of this.panelTwins) {
       const skAttr = tw.skinnedMesh.geometry.attributes.position as THREE.BufferAttribute;
@@ -792,82 +1018,162 @@ export class NeDOClothController {
       tw.skinnedMesh.geometry.computeVertexNormals();
     }
 
-    // Smooth ring-based collar conform (4 circular Laplacian passes -> razor-sharp zero zig-zag!)
-    // For tall standing collars or folded polo collars, dock the base without collapsing height/flare.
-    const preserveStructuredCollar =
-      this.collar === 'polo' || this.collar === 'high-collar' || (metrics.collarHeightScale ?? 1) > 1.5;
-    if (this.collarMesh && this.collarBasePos) {
+    // Update barycentric surface-locked slaves (zipper / placket) on conformed torso surface
+    for (const sf of this.surfaceSlaves) {
+      const skAttr = sf.skinnedMesh.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = skAttr.array as Float32Array;
+      const count = sf.triA.length;
+      for (let i = 0; i < count; i++) {
+        const a3 = sf.triA[i] * 3;
+        const b3 = sf.triB[i] * 3;
+        const c3 = sf.triC[i] * 3;
+        const u = sf.baryU[i], v = sf.baryV[i], w = sf.baryW[i];
+        const bx = this.basePos[a3] * u + this.basePos[b3] * v + this.basePos[c3] * w;
+        const by = this.basePos[a3 + 1] * u + this.basePos[b3 + 1] * v + this.basePos[c3 + 1] * w;
+        const bz = this.basePos[a3 + 2] * u + this.basePos[b3 + 2] * v + this.basePos[c3 + 2] * w;
+        let nx = this.restNormals[a3] * u + this.restNormals[b3] * v + this.restNormals[c3] * w;
+        let ny = this.restNormals[a3 + 1] * u + this.restNormals[b3 + 1] * v + this.restNormals[c3 + 1] * w;
+        let nz = this.restNormals[a3 + 2] * u + this.restNormals[b3 + 2] * v + this.restNormals[c3 + 2] * w;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const nh = sf.normalHeight[i];
+        arr[i * 3] = bx + nx * nh;
+        arr[i * 3 + 1] = by + ny * nh;
+        arr[i * 3 + 2] = bz + nz * nh;
+      }
+      skAttr.needsUpdate = true;
+      sf.skinnedMesh.geometry.computeVertexNormals();
+      if (sf.simGeo) {
+        const sPos = sf.simGeo.attributes.position as THREE.BufferAttribute;
+        (sPos.array as Float32Array).set(arr);
+        sPos.needsUpdate = true;
+        sf.simGeo.computeVertexNormals();
+      }
+    }
+
+    // Seam-locked collar conform: follow anchored pinned neckline deltas with 3 Laplacian passes & neck guard
+    if (
+      this.collarMesh &&
+      this.collarBasePos &&
+      this.collarRingAnchor &&
+      this.collarRingBoneIdx &&
+      this.collarLocalOffset &&
+      this.collarRingCount >= 4
+    ) {
       const posAttr = this.collarMesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       const base = this.collarBasePos;
-      const stride = 15; // segProfile + 1 = 14 + 1
-      const nRings = Math.floor(posAttr.count / stride) - 1;
-      if (nRings >= 8) {
-        const origC = new Float32Array(nRings * 3);
-        const tgtC = new Float32Array(nRings * 3);
-        for (let i = 0; i < nRings; i++) {
-          let sx = 0, sy = 0, sz = 0;
-          if (preserveStructuredCollar) {
-            // Query only the neckline base seam (j=0) so tall/folded upper rims keep crisp architecture
-            const v3 = i * stride * 3;
-            sx = base[v3]; sy = base[v3 + 1]; sz = base[v3 + 2];
-            origC[i * 3] = sx; origC[i * 3 + 1] = sy; origC[i * 3 + 2] = sz;
-            const hit = bodyField.queryClosestSurface(sx, sy, sz, { excludeArms: true, excludeHead: true });
-            if (hit.hit && hit.dist < 0.12) {
-              const off = 0.0065;
-              tgtC[i * 3] = sx + (hit.x + hit.nx * off - sx) * 0.72;
-              tgtC[i * 3 + 1] = sy + (hit.y + hit.ny * off - sy) * 0.35;
-              tgtC[i * 3 + 2] = sz + (hit.z + hit.nz * off - sz) * 0.72;
-            } else {
-              tgtC[i * 3] = sx; tgtC[i * 3 + 1] = sy; tgtC[i * 3 + 2] = sz;
-            }
+      const stride = this.collarStride;
+      const nRings = this.collarRingCount;
+      const anchors = this.collarRingAnchor;
+
+      const dX = new Float32Array(nRings);
+      const dY = new Float32Array(nRings);
+      const dZ = new Float32Array(nRings);
+      for (let r = 0; r < nRings; r++) {
+        const a3 = anchors[r] * 3;
+        dX[r] = this.basePos[a3] - this.rawBasePos[a3];
+        dY[r] = this.basePos[a3 + 1] - this.rawBasePos[a3 + 1];
+        dZ[r] = this.basePos[a3 + 2] - this.rawBasePos[a3 + 2];
+      }
+
+      const tmpX = new Float32Array(nRings);
+      const tmpY = new Float32Array(nRings);
+      const tmpZ = new Float32Array(nRings);
+      for (let pass = 0; pass < 3; pass++) {
+        tmpX.set(dX); tmpY.set(dY); tmpZ.set(dZ);
+        for (let r = 0; r < nRings; r++) {
+          if (this.collarIsOpen) {
+            if (r === 0 || r === nRings - 1) continue;
+            const prev = r - 1;
+            const next = r + 1;
+            dX[r] = tmpX[r] * 0.60 + 0.20 * (tmpX[prev] + tmpX[next]);
+            dY[r] = tmpY[r] * 0.60 + 0.20 * (tmpY[prev] + tmpY[next]);
+            dZ[r] = tmpZ[r] * 0.60 + 0.20 * (tmpZ[prev] + tmpZ[next]);
           } else {
-            for (let j = 0; j < stride; j++) {
-              const v3 = (i * stride + j) * 3;
-              sx += base[v3]; sy += base[v3 + 1]; sz += base[v3 + 2];
+            const loopN = nRings - 1;
+            if (r === loopN) continue;
+            const prev = (r - 1 + loopN) % loopN;
+            const next = (r + 1) % loopN;
+            const w = r === 0 && this.collar === 'v-neck' ? 0.12 : 0.36;
+            dX[r] = tmpX[r] * (1 - w) + 0.5 * (tmpX[prev] + tmpX[next]) * w;
+            dY[r] = tmpY[r] * (1 - w) + 0.5 * (tmpY[prev] + tmpY[next]) * w;
+            dZ[r] = tmpZ[r] * (1 - w) + 0.5 * (tmpZ[prev] + tmpZ[next]) * w;
+          }
+        }
+        if (!this.collarIsOpen) {
+          dX[nRings - 1] = dX[0];
+          dY[nRings - 1] = dY[0];
+          dZ[nRings - 1] = dZ[0];
+        }
+      }
+
+      const neckCap = this.capsules.find((c) => c.label === 'neck') ?? null;
+      const neckRad = neckCap ? neckCap.radius + 0.004 : 0;
+      for (let r = 0; r < nRings; r++) {
+        const dx = dX[r], dy = dY[r], dz = dZ[r];
+        for (let j = 0; j < stride; j++) {
+          const v3 = (r * stride + j) * 3;
+          let wx = base[v3] + dx;
+          let wy = base[v3 + 1] + dy;
+          let wz = base[v3 + 2] + dz;
+          if (neckCap) {
+            const ax = neckCap.curA[0], ay = neckCap.curA[1], az = neckCap.curA[2];
+            const abx = neckCap.curB[0] - ax, aby = neckCap.curB[1] - ay, abz = neckCap.curB[2] - az;
+            const lenSq = abx * abx + aby * aby + abz * abz || 1e-10;
+            const t = clamp(((wx - ax) * abx + (wy - ay) * aby + (wz - az) * abz) / lenSq, 0, 1);
+            const cx = ax + abx * t, cy = ay + aby * t, cz = az + abz * t;
+            const nx = wx - cx, ny = wy - cy, nz = wz - cz;
+            const dSq = nx * nx + ny * ny + nz * nz;
+            if (dSq < neckRad * neckRad) {
+              const dist = Math.sqrt(Math.max(1e-10, dSq));
+              const sc = neckRad / dist;
+              wx = cx + nx * sc;
+              wy = cy + ny * sc;
+              wz = cz + nz * sc;
             }
-            const cx = sx / stride, cy = sy / stride, cz = sz / stride;
-            origC[i * 3] = cx; origC[i * 3 + 1] = cy; origC[i * 3 + 2] = cz;
-            const hit = bodyField.queryClosestSurface(cx, cy, cz, { excludeArms: true, excludeHead: true });
-            if (hit.hit && hit.dist < 0.12) {
-              const off = 0.0055;
-              tgtC[i * 3] = cx + (hit.x + hit.nx * off - cx) * 0.90;
-              tgtC[i * 3 + 1] = cy + (hit.y + hit.ny * off - cy) * 0.70;
-              tgtC[i * 3 + 2] = cz + (hit.z + hit.nz * off - cz) * 0.90;
-            } else {
-              tgtC[i * 3] = cx; tgtC[i * 3 + 1] = cy; tgtC[i * 3 + 2] = cz;
-            }
+          }
+          arr[v3] = wx;
+          arr[v3 + 1] = wy;
+          arr[v3 + 2] = wz;
+        }
+      }
+
+      posAttr.needsUpdate = true;
+      this.collarMesh.geometry.computeVertexNormals();
+
+      // Refresh local bone-space offsets from conformed anchor positions
+      this.bones.hips.updateMatrixWorld(true);
+      const invBoneBind = this.bones.all.map((b) => new THREE.Matrix4().copy(b.matrixWorld).invert());
+      const lOff = this.collarLocalOffset;
+      for (let r = 0; r < nRings; r++) {
+        const a3 = anchors[r] * 3;
+        const ax = this.basePos[a3], ay = this.basePos[a3 + 1], az = this.basePos[a3 + 2];
+        const bIdx = this.collarRingBoneIdx[r];
+        const invMat = invBoneBind[bIdx];
+        for (let j = 0; j < stride; j++) {
+          const vi = r * stride + j;
+          const v3 = vi * 3;
+          const ox = arr[v3] - ax;
+          const oy = arr[v3 + 1] - ay;
+          const oz = arr[v3 + 2] - az;
+          const mag = Math.hypot(ox, oy, oz);
+          if (mag > 1e-6) {
+            this.tmpV.set(ox, oy, oz).transformDirection(invMat).multiplyScalar(mag);
+            lOff[v3] = this.tmpV.x;
+            lOff[v3 + 1] = this.tmpV.y;
+            lOff[v3 + 2] = this.tmpV.z;
+          } else {
+            lOff[v3] = 0; lOff[v3 + 1] = 0; lOff[v3 + 2] = 0;
           }
         }
-        // Keep front V-neck apex sharper while smoothing the rest of the ribbed collar loop
-        const vApex = Math.round(nRings / 4);
-        const tmpC = new Float32Array(nRings * 3);
-        for (let pass = 0; pass < 4; pass++) {
-          tmpC.set(tgtC);
-          for (let i = 0; i < nRings; i++) {
-            const prev = ((i - 1 + nRings) % nRings) * 3;
-            const next = ((i + 1) % nRings) * 3;
-            const cur = i * 3;
-            const w = i === vApex ? 0.12 : 0.35;
-            tgtC[cur] = tmpC[cur] * (1 - w) + 0.5 * (tmpC[prev] + tmpC[next]) * w;
-            tgtC[cur + 1] = tmpC[cur + 1] * (1 - w) + 0.5 * (tmpC[prev + 1] + tmpC[next + 1]) * w;
-            tgtC[cur + 2] = tmpC[cur + 2] * (1 - w) + 0.5 * (tmpC[prev + 2] + tmpC[next + 2]) * w;
-          }
-        }
-        for (let i = 0; i <= nRings; i++) {
-          const rIdx = i % nRings;
-          const dx = tgtC[rIdx * 3] - origC[rIdx * 3];
-          const dy = tgtC[rIdx * 3 + 1] - origC[rIdx * 3 + 1];
-          const dz = tgtC[rIdx * 3 + 2] - origC[rIdx * 3 + 2];
-          for (let j = 0; j < stride; j++) {
-            const v3 = (i * stride + j) * 3;
-            arr[v3] = base[v3] + dx;
-            arr[v3 + 1] = base[v3 + 1] + dy;
-            arr[v3 + 2] = base[v3 + 2] + dz;
-          }
-        }
-        posAttr.needsUpdate = true;
-        this.collarMesh.geometry.computeVertexNormals();
+      }
+
+      if (this.collarSimGeo) {
+        const cPos = this.collarSimGeo.attributes.position as THREE.BufferAttribute;
+        (cPos.array as Float32Array).set(arr);
+        cPos.needsUpdate = true;
+        this.collarSimGeo.computeVertexNormals();
       }
     }
 
@@ -984,7 +1290,7 @@ export class NeDOClothController {
       const cx = ax + abx * t, cy = ay + aby * t, cz = az + abz * t;
       const dx = wx - cx, dy = wy - cy, dz = wz - cz;
       const dSq = dx * dx + dy * dy + dz * dz;
-      const rad = c.radius + margin;
+      const rad = c.radius + margin + (c.isLeg && this.minSimY < 0.78 ? 0.004 : 0);
       if (dSq >= rad * rad) continue;
 
       const dist = Math.sqrt(Math.max(1e-10, dSq));
@@ -1016,7 +1322,7 @@ export class NeDOClothController {
   /**
    * Analytic triangle-vs-capsule contact pass (`NeDO-Web-Sim` `analyticSurfaceContact` CPU port):
    * pushes triangle vertices `(a,b,c)` outward whenever an edge or interior grazes/pierces an arm,
-   * bicep, shoulder, or torso capsule so thin curved limbs NEVER poke between cloth vertices!
+   * bicep, shoulder, torso, or leg capsule (for dresses/gamis/robes) so limbs never poke between vertices!
    */
   private projectTrianglesAgainstCapsules(X: Float32Array, margin: number): void {
     const tris = this.simTris;
@@ -1026,6 +1332,15 @@ export class NeDOClothController {
     const pyArr = this.triPushY;
     const pzArr = this.triPushZ;
     const pwArr = this.triPushW;
+    const checkLegs = this.minSimY < 0.78;
+    const maxAccumMag = checkLegs ? 0.026 : 0.020;
+    const activeCaps: BoneFittedCapsule[] = [];
+    for (let cIdx = 0; cIdx < this.capsules.length; cIdx++) {
+      const cap = this.capsules[cIdx];
+      if ((cap.isArm || cap.isTorso || (cap.isLeg && checkLegs)) && cap.maxY >= this.minSimY - 0.08) {
+        activeCaps.push(cap);
+      }
+    }
     pxArr.fill(0);
     pyArr.fill(0);
     pzArr.fill(0);
@@ -1046,9 +1361,8 @@ export class NeDOClothController {
       const tLoY = Math.min(ay, by, cy), tHiY = Math.max(ay, by, cy);
       const tLoZ = Math.min(az, bz, cz), tHiZ = Math.max(az, bz, cz);
 
-      for (let cIdx = 0; cIdx < this.capsules.length; cIdx++) {
-        const cap = this.capsules[cIdx];
-        if (!cap.isArm && !cap.isTorso) continue;
+      for (let cIdx = 0; cIdx < activeCaps.length; cIdx++) {
+        const cap = activeCaps[cIdx];
         if (
           tHiX < cap.minX || tLoX > cap.maxX ||
           tHiY < cap.minY || tLoY > cap.maxY ||
@@ -1064,9 +1378,10 @@ export class NeDOClothController {
           res
         );
 
-        const rad = cap.radius + margin;
+        const rad = cap.radius + margin + (cap.isLeg ? 0.004 : 0);
         if (res.distSq >= rad * rad) continue;
 
+        const maxPush = cap.isLeg ? 0.024 : 0.016;
         let nx: number, ny: number, nz: number, push: number;
         if (res.pierced || res.distSq < 1e-10) {
           // Push outward from capsule axis point toward triangle centroid (never arbitrary inward face normal!)
@@ -1089,12 +1404,12 @@ export class NeDOClothController {
           } else {
             nx /= nl; ny /= nl; nz /= nl;
           }
-          push = Math.min(rad * 0.30, 0.012);
+          push = Math.min(rad * 0.35, maxPush);
         } else {
           const dist = Math.sqrt(res.distSq);
           const invD = 1 / dist;
           nx = res.dx * invD; ny = res.dy * invD; nz = res.dz * invD;
-          push = Math.min(rad - dist, 0.014);
+          push = Math.min(rad - dist, maxPush);
         }
 
         const denom = Math.max(wA * res.u * res.u + wB * res.v * res.v + wC * res.w * res.w, 0.33);
@@ -1117,8 +1432,8 @@ export class NeDOClothController {
       let py = pyArr[i] * invW;
       let pz = pzArr[i] * invW;
       const mag = Math.hypot(px, py, pz);
-      if (mag > 0.012) {
-        const sc = 0.012 / mag;
+      if (mag > maxAccumMag) {
+        const sc = maxAccumMag / mag;
         px *= sc; py *= sc; pz *= sc;
       }
       const i3 = i * 3;
@@ -1186,6 +1501,68 @@ export class NeDOClothController {
       posAttr.needsUpdate = true;
       sl.simGeo.computeVertexNormals();
     }
+
+    // Update barycentric surface-locked slaves (zipper / placket) to hug live deformed cloth
+    for (const sf of this.surfaceSlaves) {
+      const posAttr = sf.simGeo.attributes.position as THREE.BufferAttribute;
+      const pArr = posAttr.array as Float32Array;
+      const count = sf.triA.length;
+      for (let i = 0; i < count; i++) {
+        const a3 = sf.triA[i] * 3;
+        const b3 = sf.triB[i] * 3;
+        const c3 = sf.triC[i] * 3;
+        const u = sf.baryU[i], bV = sf.baryV[i], w = sf.baryW[i];
+        const bx = this.simPos[a3] * u + this.simPos[b3] * bV + this.simPos[c3] * w;
+        const by = this.simPos[a3 + 1] * u + this.simPos[b3 + 1] * bV + this.simPos[c3 + 1] * w;
+        const bz = this.simPos[a3 + 2] * u + this.simPos[b3 + 2] * bV + this.simPos[c3 + 2] * w;
+        let nx = this.simNormals[a3] * u + this.simNormals[b3] * bV + this.simNormals[c3] * w;
+        let ny = this.simNormals[a3 + 1] * u + this.simNormals[b3 + 1] * bV + this.simNormals[c3 + 1] * w;
+        let nz = this.simNormals[a3 + 2] * u + this.simNormals[b3 + 2] * bV + this.simNormals[c3 + 2] * w;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const nh = sf.normalHeight[i];
+        pArr[i * 3] = bx + nx * nh;
+        pArr[i * 3 + 1] = by + ny * nh;
+        pArr[i * 3 + 2] = bz + nz * nh;
+      }
+      posAttr.needsUpdate = true;
+      sf.simGeo.computeVertexNormals();
+    }
+
+    // Update seam-locked live collar twin from anchored pinned neckline positions + bone-rotated local offsets
+    if (
+      this.collarSimGeo &&
+      this.collarRingAnchor &&
+      this.collarRingBoneIdx &&
+      this.collarLocalOffset &&
+      this.collarRingCount >= 4
+    ) {
+      const posAttr = this.collarSimGeo.attributes.position as THREE.BufferAttribute;
+      const pArr = posAttr.array as Float32Array;
+      const stride = this.collarStride;
+      const nRings = this.collarRingCount;
+      const lOff = this.collarLocalOffset;
+      for (let r = 0; r < nRings; r++) {
+        const a3 = this.collarRingAnchor[r] * 3;
+        const ax = this.simPos[a3], ay = this.simPos[a3 + 1], az = this.simPos[a3 + 2];
+        const bMat = this.currBoneMats[this.collarRingBoneIdx[r]];
+        for (let j = 0; j < stride; j++) {
+          const v3 = (r * stride + j) * 3;
+          const ox = lOff[v3], oy = lOff[v3 + 1], oz = lOff[v3 + 2];
+          const mag = Math.hypot(ox, oy, oz);
+          if (mag > 1e-6) {
+            v.set(ox, oy, oz).transformDirection(bMat).multiplyScalar(mag);
+            pArr[v3] = ax + v.x;
+            pArr[v3 + 1] = ay + v.y;
+            pArr[v3 + 2] = az + v.z;
+          } else {
+            pArr[v3] = ax; pArr[v3 + 1] = ay; pArr[v3 + 2] = az;
+          }
+        }
+      }
+      posAttr.needsUpdate = true;
+      this.collarSimGeo.computeVertexNormals();
+    }
   }
 
   private preroll(steps: number): void {
@@ -1220,6 +1597,14 @@ export class NeDOClothController {
     for (const sl of this.slaveTwins) {
       sl.skinnedMesh.visible = true;
       sl.simMesh.visible = false;
+    }
+    for (const sf of this.surfaceSlaves) {
+      sf.skinnedMesh.visible = true;
+      sf.simMesh.visible = false;
+    }
+    if (this.collarMesh && this.collarSimMesh) {
+      this.collarMesh.visible = true;
+      this.collarSimMesh.visible = false;
     }
     this.active = false;
   }
@@ -1373,7 +1758,7 @@ export class NeDOClothController {
           if (invM[i] === 0) continue;
           this.projectVertexAgainstCapsules(X, i, fabricThick, settings.friction, doEnd);
         }
-        if (doMid || doEnd) {
+        if (doMid) {
           this.projectTrianglesAgainstCapsules(X, fabricThick);
         }
       }
@@ -1394,11 +1779,12 @@ export class NeDOClothController {
         }
       }
 
-      // Final lightweight vertex-capsule safety projection after strain limiting
+      // Final lightweight vertex + triangle-capsule safety projection after strain limiting
       const safetyMargin = FABRIC_THICK * 0.88;
       for (let i = 0; i < this.simCount; i++) {
         if (invM[i] > 0) this.projectVertexAgainstCapsules(X, i, safetyMargin, 0, false);
       }
+      this.projectTrianglesAgainstCapsules(X, safetyMargin);
 
       const invH = 1 / h;
       for (let i = 0; i < this.simCount; i++) {
@@ -1462,6 +1848,14 @@ export class NeDOClothController {
         sl.skinnedMesh.visible = false;
         sl.simMesh.visible = true;
       }
+      for (const sf of this.surfaceSlaves) {
+        sf.skinnedMesh.visible = false;
+        sf.simMesh.visible = true;
+      }
+      if (this.collarMesh && this.collarSimMesh) {
+        this.collarMesh.visible = false;
+        this.collarSimMesh.visible = true;
+      }
       this.active = true;
     }
   }
@@ -1506,8 +1900,21 @@ export class NeDOClothController {
       sl.simGeo.dispose();
       sl.simMesh.parent?.remove(sl.simMesh);
     }
+    for (const sf of this.surfaceSlaves) {
+      sf.simGeo.dispose();
+      sf.simMesh.parent?.remove(sf.simMesh);
+    }
+    if (this.collarSimGeo) {
+      this.collarSimGeo.dispose();
+      this.collarSimGeo = null;
+    }
+    if (this.collarSimMesh) {
+      this.collarSimMesh.parent?.remove(this.collarSimMesh);
+      this.collarSimMesh = null;
+    }
     this.panelTwins = [];
     this.slaveTwins = [];
+    this.surfaceSlaves = [];
     void this.tmpV2;
   }
 }

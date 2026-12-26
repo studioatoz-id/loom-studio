@@ -344,45 +344,48 @@ function buildShoulderCapAndSeams(garment: GarmentType, collar: CollarStyle): TH
   return geo;
 }
 
-/** High-resolution seamless collar band supporting crew, v-neck, mandarin, turned-down polo, and tall flared high-collar! */
+/**
+ * High-resolution 360° seamless collar band built across ALL 4 neckline edges
+ * (front + left shoulder bridge + back + right shoulder bridge) for zero side gaps!
+ * Supports crew, v-neck, mandarin, open-front folded polo point-collar, and tall high-collar.
+ */
 function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.BufferGeometry {
   const metrics = GARMENT_METRICS[garment];
   const { neckHalf } = snappedNeckInfo(metrics);
-  const segLoop = 96;
-  const segProfile = 14;
+  const segProfile = 14; // stride 15 per ring (preserved across all collar styles)
   const rect = UV_RECTS.collar;
 
+  // Build 96-point closed loop starting at center-front (sn = 0, front)
   const loopPts: THREE.Vector3[] = [];
-  const halfSteps = segLoop / 2;
-  for (let i = 0; i < halfSteps; i++) {
-    const k = i / halfSteps;
-    const sn = -neckHalf + 2 * neckHalf * k;
-    loopPts.push(evalTorsoPoint(metrics, collar, sn, 1, true));
-  }
-  for (let i = 0; i < halfSteps; i++) {
-    const k = i / halfSteps;
-    const sn = neckHalf - 2 * neckHalf * k;
-    loopPts.push(evalTorsoPoint(metrics, collar, sn, 1, false));
-  }
+  const pushEdge = (steps: number, fn: (k: number) => THREE.Vector3) => {
+    for (let i = 0; i < steps; i++) loopPts.push(fn(i / steps));
+  };
+  pushEdge(18, (k) => evalTorsoPoint(metrics, collar, neckHalf * k, 1, true));
+  pushEdge(12, (k) => evalShoulderPoint(metrics, collar, neckHalf, 0, k));
+  pushEdge(36, (k) => evalTorsoPoint(metrics, collar, neckHalf - 2 * neckHalf * k, 1, false));
+  pushEdge(12, (k) => evalShoulderPoint(metrics, collar, -neckHalf, 0, 1 - k));
+  pushEdge(18, (k) => evalTorsoPoint(metrics, collar, -neckHalf + neckHalf * k, 1, true));
+  const segLoop = loopPts.length; // 96
 
-  for (let pass = 0; pass < 3; pass++) {
+  // 2 light Laplacian passes (keep sharp V-neck front apex at i = 0)
+  for (let pass = 0; pass < 2; pass++) {
     const copy = loopPts.map((p) => p.clone());
     for (let i = 0; i < segLoop; i++) {
-      if (collar === 'v-neck' && i === Math.round(halfSteps * 0.5)) continue;
+      if (collar === 'v-neck' && i === 0) continue;
       const prev = copy[(i - 1 + segLoop) % segLoop];
       const next = copy[(i + 1) % segLoop];
-      loopPts[i].lerp(prev.clone().add(next).multiplyScalar(0.5), 0.35);
+      loopPts[i].lerp(prev.clone().add(next).multiplyScalar(0.5), 0.30);
     }
   }
 
   const neckCenter = new THREE.Vector3(0, 0, 0);
   for (const p of loopPts) neckCenter.add(p);
-  neckCenter.divideScalar(loopPts.length);
+  neckCenter.divideScalar(segLoop);
 
   const radials: THREE.Vector3[] = [];
   for (let i = 0; i < segLoop; i++) {
     const curr = loopPts[i];
-    radials.push(new THREE.Vector3(curr.x - neckCenter.x, 0.08, curr.z - neckCenter.z).normalize());
+    radials.push(new THREE.Vector3(curr.x - neckCenter.x, 0.04, curr.z - neckCenter.z).normalize());
   }
 
   const positions: number[] = [];
@@ -392,84 +395,156 @@ function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.Buffe
   const flareOut = metrics.collarFlareOut ?? 0;
   const isTurnDownPolo = collar === 'polo';
   const isTallCollar = collar === 'high-collar' || heightScale >= 2.2;
+  const isMandarin = collar === 'mandarin' && !isTallCollar;
+  const isStanding = isTallCollar || isMandarin;
   const collarH = isTallCollar
-    ? Math.max(0.044, 0.020 * heightScale)
-    : collar === 'mandarin'
-    ? 0.032
+    ? Math.max(0.046, 0.020 * heightScale)
+    : isMandarin
+    ? 0.032 * Math.min(1.35, heightScale)
     : metrics.collarThickness * 1.85;
   const collarThick = metrics.collarThickness * 0.65;
+  const up = new THREE.Vector3(0, 1, 0);
 
-  for (let i = 0; i <= segLoop; i++) {
-    const idx = i % segLoop;
-    const curr = loopPts[idx];
-    const rPrev = radials[(idx - 1 + segLoop) % segLoop];
-    const rNext = radials[(idx + 1) % segLoop];
-    const radial = radials[idx].clone().add(rPrev).add(rNext).normalize();
-    const up = new THREE.Vector3(0, 1, 0);
-    // Front notch opening for polo turn-down collar & zippered tall collars
-    const frontFactor = Math.max(0, radial.z);
-    const frontOpen = (isTurnDownPolo || (isTallCollar && metrics.hasPlacket)) && frontFactor > 0.88
-      ? (frontFactor - 0.88) / 0.12
-      : 0;
+  if (isTurnDownPolo) {
+    // Open-front folded polo point-collar spanning loopIdx 2..94 (93 rings, open gap over center placket)
+    const ringCount = 93;
+    const poloProfile: ReadonlyArray<[number, number]> = [
+      [-0.002, -0.008], // 0 tucked inner base
+      [0.001, 0.004],   // 1 rising stand
+      [0.003, 0.015],   // 2 mid stand
+      [0.004, 0.025],   // 3 upper stand
+      [0.009, 0.028],   // 4 fold top inner
+      [0.016, 0.024],   // 5 fold crease outer
+      [0.022, 0.017],   // 6 lapel upper
+      [0.031, 0.004],   // 7 lapel mid-upper
+      [0.041, -0.010],  // 8 lapel mid-lower
+      [0.050, -0.023],  // 9 lapel outer tip
+      [0.050, -0.026],  // 10 crisp hem turn-under
+      [0.036, -0.022],  // 11 underside
+      [0.024, -0.017],  // 12 underside
+      [0.014, -0.012],  // 13 underside
+      [0.004, -0.008],  // 14 tucked outer base
+    ];
+    for (let r = 0; r < ringCount; r++) {
+      const idx = 2 + r;
+      const curr = loopPts[idx];
+      const rPrev = radials[(idx - 1 + segLoop) % segLoop];
+      const rNext = radials[(idx + 1) % segLoop];
+      const radial = radials[idx].clone().add(rPrev).add(rNext).normalize();
+      const endProx = Math.max(0, 1 - Math.min(r, ringCount - 1 - r) / 14);
+      const leafScale = 1 + endProx * 0.45;
+      const uPx = rect.x + (r / (ringCount - 1)) * rect.w;
 
-    for (let j = 0; j <= segProfile; j++) {
-      const jt = j / segProfile;
-      let rRad = 0;
-      let rUp = 0;
-
-      if (isTurnDownPolo) {
-        // Sharp folded polo point-collar: inner stand (0..0.38) rising 2.6cm, outer flap (0.38..1.0) turning down/out
-        if (jt < 0.38) {
-          const s = jt / 0.38;
-          rUp = s * 0.026 * (1 - frontOpen * 0.65) - 0.008;
-          rRad = 0.002 + s * 0.004;
-        } else {
-          const s = (jt - 0.38) / 0.62;
-          rUp = (0.026 - s * 0.052) * (1 - frontOpen * 0.65);
-          rRad = 0.006 + s * (0.026 + flareOut * 0.4);
+      for (let j = 0; j <= segProfile; j++) {
+        let [rRad, rUp] = poloProfile[j];
+        if (j >= 6 && j <= 10) {
+          const s = (j - 6) / 4;
+          if (j === 10) {
+            rRad = 0.050 * leafScale;
+            rUp = 0.017 - 0.043 * leafScale;
+          } else {
+            rRad = (0.022 + s * 0.028) * leafScale;
+            rUp = 0.017 - s * 0.040 * leafScale;
+          }
+          // Gentle clamp so long front points drape above chest/clavicle surface
+          rUp = Math.max(rUp, -0.042);
+        } else if (j >= 11 && j <= 13) {
+          rRad *= 1 + (leafScale - 1) * ((14 - j) / 4);
+          rUp = Math.max(rUp - (leafScale - 1) * 0.010, -0.040);
         }
-      } else if (isTallCollar) {
-        // Structured tall standing collar (Akatsuki / Shino / Hero jackets) with seated base closing neck gap
-        const loopSide = jt < 0.5 ? jt * 2 : (1 - jt) * 2; // 0 at base -> 1 at top rim -> 0 at base outer
-        const isOuter = jt >= 0.5;
-        const thick = isOuter ? 0.007 : -0.001;
-        const dip = 1 - frontOpen * 0.30;
-        rUp = loopSide * collarH * dip - 0.012;
-        rRad = thick + loopSide * loopSide * flareOut;
-      } else {
-        const ang = jt * Math.PI * 2;
-        rRad = Math.cos(ang) * collarThick;
-        rUp = Math.sin(ang) * collarH * 0.5 + collarH * 0.10 - 0.003;
+        const pt = curr.clone().addScaledVector(radial, rRad).addScaledVector(up, rUp);
+        positions.push(pt.x, pt.y, pt.z);
+        const vNorm = j >= 4 && j <= 10
+          ? 0.08 + ((j - 4) / 6) * 0.84
+          : j < 4
+          ? 0.08
+          : 0.92;
+        const [u, v] = toUV(uPx, rect.y + vNorm * rect.h);
+        uvs.push(u, v);
       }
-
-      const rib = isTallCollar || isTurnDownPolo ? 0 : Math.sin((i / segLoop) * Math.PI * 2 * 56) * 0.0003;
-      const pt = curr
-        .clone()
-        .addScaledVector(radial, rRad + rib)
-        .addScaledVector(up, rUp);
-      positions.push(pt.x, pt.y, pt.z);
-
-      const uPx = rect.x + (i / segLoop) * rect.w;
-      const vNorm = isTallCollar
-        ? jt < 0.5
-          ? 0.54 + (0.5 - jt) * 0.84
-          : 0.06 + (jt - 0.5) * 0.84
-        : isTurnDownPolo
-        ? 0.5 - (jt < 0.5 ? jt : 1 - jt) * 0.88
-        : 0.5 - Math.sin(jt * Math.PI * 2) * 0.44;
-      const vPx = rect.y + Math.max(0.04, Math.min(0.96, vNorm)) * rect.h;
-      const [u, v] = toUV(uPx, vPx);
-      uvs.push(u, v);
     }
-  }
+    for (let r = 0; r < ringCount - 1; r++) {
+      for (let j = 0; j < segProfile; j++) {
+        const a = r * (segProfile + 1) + j;
+        const b = a + 1;
+        const c = a + (segProfile + 1);
+        const d = c + 1;
+        indices.push(a, c, d, a, d, b);
+      }
+    }
+    // Flat end-cap triangle fans on ring 0 and ring 92 using existing 15 vertices (keeps stride=15!)
+    const stride = segProfile + 1;
+    for (let j = 1; j < segProfile - 1; j++) {
+      indices.push(0, j + 1, j);
+      const lastBase = (ringCount - 1) * stride;
+      indices.push(lastBase, lastBase + j, lastBase + j + 1);
+    }
+  } else {
+    for (let i = 0; i <= segLoop; i++) {
+      const idx = i % segLoop;
+      const curr = loopPts[idx];
+      const rPrev = radials[(idx - 1 + segLoop) % segLoop];
+      const rNext = radials[(idx + 1) % segLoop];
+      const radial = radials[idx].clone().add(rPrev).add(rNext).normalize();
+      // Subtle top dip only at center-front zip notch for hero jackets
+      const frontZipDip =
+        isStanding && (garment === 'mha-jacket' || garment === 'f4-jacket') && idx === 0
+          ? 0.06
+          : isStanding && (garment === 'mha-jacket' || garment === 'f4-jacket') && (idx === 1 || idx === segLoop - 1)
+          ? 0.03
+          : 0;
+      const effH = collarH * (1 - frontZipDip);
 
-  for (let i = 0; i < segLoop; i++) {
-    for (let j = 0; j < segProfile; j++) {
-      const a = i * (segProfile + 1) + j;
-      const b = a + 1;
-      const c = a + (segProfile + 1);
-      const d = c + 1;
-      indices.push(a, c, d, a, d, b);
+      for (let j = 0; j <= segProfile; j++) {
+        const jt = j / segProfile;
+        let rRad = 0;
+        let rUp = 0;
+        let vNorm = 0.5;
+
+        if (isStanding) {
+          if (j <= 6) {
+            // Inner wall (base at -0.006 -> never peeks below outer wall at -0.010!)
+            const s = j / 6;
+            rUp = -0.006 + s * (effH + 0.006);
+            rRad = -0.001 + s * s * flareOut;
+            vNorm = 0.56 + (1 - s) * 0.38;
+          } else if (j === 7) {
+            // Rounded top lip
+            rUp = effH + 0.0025;
+            rRad = flareOut + 0.003;
+            vNorm = 0.06;
+          } else {
+            // Outer wall seated down to -0.014 with subtle base overlap flange over shoulder-neck seam
+            const s = (14 - j) / 6;
+            rUp = -0.014 + s * (effH + 0.014);
+            rRad = 0.0085 + (1 - Math.min(1, s * 3)) * 0.003 + s * s * flareOut;
+            vNorm = 0.06 + ((j - 7) / 7) * 0.38;
+          }
+        } else {
+          const ang = jt * Math.PI * 2;
+          const rib = Math.sin((i / segLoop) * Math.PI * 2 * 56) * 0.0003;
+          rRad = Math.cos(ang) * collarThick + rib;
+          rUp = Math.sin(ang) * effH * 0.5 + effH * 0.10 - 0.003;
+          vNorm = 0.5 - Math.sin(jt * Math.PI * 2) * 0.44;
+        }
+
+        const pt = curr.clone().addScaledVector(radial, rRad).addScaledVector(up, rUp);
+        positions.push(pt.x, pt.y, pt.z);
+        const uPx = rect.x + (i / segLoop) * rect.w;
+        const vPx = rect.y + Math.max(0.04, Math.min(0.96, vNorm)) * rect.h;
+        const [u, v] = toUV(uPx, vPx);
+        uvs.push(u, v);
+      }
+    }
+
+    for (let i = 0; i < segLoop; i++) {
+      for (let j = 0; j < segProfile; j++) {
+        const a = i * (segProfile + 1) + j;
+        const b = a + 1;
+        const c = a + (segProfile + 1);
+        const d = c + 1;
+        indices.push(a, c, d, a, d, b);
+      }
     }
   }
 
@@ -794,15 +869,15 @@ function buildBottomHem(garment: GarmentType, collar: CollarStyle): THREE.Buffer
   return geo;
 }
 
-/** Center-front placket or zippered storm flap (proud of front torso, outside 2-manifold cloth sim). */
+/** Center-front placket or zippered storm flap (surface-locked to live front cloth in NeDOClothController). */
 function buildFrontPlacket(garment: GarmentType, collar: CollarStyle): THREE.BufferGeometry {
   const metrics = GARMENT_METRICS[garment];
   const isPolo = collar === 'polo' || garment === 'polo-shirt';
-  const tStart = isPolo ? 0.68 : 0.04;
+  const tStart = isPolo ? 0.68 : 0.015;
   const tEnd = 1.0;
-  const segV = isPolo ? 10 : 22;
-  const halfW = isPolo ? 0.018 : 0.012;
-  const proud = isPolo ? 0.0055 : 0.0050;
+  const segV = isPolo ? 12 : 34;
+  const halfW = isPolo ? 0.018 : 0.011;
+  const proud = isPolo ? 0.0048 : 0.0042;
   const maxW = Math.max(metrics.halfWidthHem, metrics.halfWidthChest, metrics.halfWidthShoulder);
   const rect = UV_RECTS.front;
 
@@ -824,12 +899,12 @@ function buildFrontPlacket(garment: GarmentType, collar: CollarStyle): THREE.Buf
       [pR.x * 0.88, pR.y, pC.z + proud],
       [pR.x, pR.y, pR.z + 0.0008],
     ];
-    const vPx = rect.y + (1 - t) * rect.h;
-    const uOffsets = [-snEdge, -snEdge * 0.5, snEdge * 0.5, snEdge];
+    const yFracFromTop = (metrics.torsoHeight * 0.5 - pC.y) / metrics.torsoHeight;
+    const vPx = rect.y + Math.max(0, Math.min(1, yFracFromTop)) * rect.h;
     for (let k = 0; k < 4; k++) {
       positions.push(pts[k][0], pts[k][1], pts[k][2]);
-      const uPx = rect.x + (0.5 + uOffsets[k] * 0.5) * rect.w;
-      const [u, v] = toUV(uPx, Math.max(rect.y + 4, Math.min(rect.y + rect.h - 4, vPx)));
+      const uPx = rect.x + rect.w * (0.5 + (pts[k][0] / maxW) * 0.49);
+      const [u, v] = toUV(uPx, vPx);
       uvs.push(u, v);
     }
   }
@@ -841,7 +916,7 @@ function buildFrontPlacket(garment: GarmentType, collar: CollarStyle): THREE.Buf
     }
   }
 
-  // Subtle top/bottom end caps and decorative polo buttons / jacket pull tab
+  // Subtle decorative polo buttons / jacket pull tab matched 1:1 to torso UVs
   const buttonTs = isPolo ? [0.80, 0.89] : [0.95];
   const buttonRad = isPolo ? 0.0055 : 0.0045;
   const buttonSeg = 8;
@@ -849,7 +924,11 @@ function buildFrontPlacket(garment: GarmentType, collar: CollarStyle): THREE.Buf
     const bp = evalTorsoPoint(metrics, collar, 0, bt, true);
     const cz = bp.z + proud + 0.0022;
     const baseIdx = positions.length / 3;
-    const [bu, bv] = toUV(rect.x + rect.w * 0.5, rect.y + (1 - bt) * rect.h);
+    const yFracFromTop = (metrics.torsoHeight * 0.5 - bp.y) / metrics.torsoHeight;
+    const [bu, bv] = toUV(
+      rect.x + rect.w * 0.5,
+      rect.y + Math.max(0, Math.min(1, yFracFromTop)) * rect.h
+    );
     positions.push(bp.x, bp.y, cz + 0.0008);
     uvs.push(bu, bv);
     for (let s = 0; s <= buttonSeg; s++) {

@@ -58,6 +58,8 @@ interface Canvas2DProps {
   onDropFiles: (files: FileList, worldX: number, worldY: number) => void;
   onCursorMove?: (x: number, y: number, panelLabel: string | null) => void;
   onBeginHistoryBatch: () => void;
+  isMobile?: boolean;
+  is3DPaused?: boolean;
 }
 
 type DragState =
@@ -175,9 +177,12 @@ export function Canvas2D({
   onDropFiles,
   onCursorMove,
   onBeginHistoryBatch,
+  isMobile = false,
+  is3DPaused = false,
 }: Canvas2DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const maskOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const [view, setView] = useState({ panX: 0, panY: 0, zoom: 0.34 });
   const [spaceDown, setSpaceDown] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -302,7 +307,7 @@ export function Canvas2D({
     if (!container || !canvas) return;
     const w = Math.max(10, container.clientWidth);
     const h = Math.max(10, container.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -323,11 +328,13 @@ export function Canvas2D({
     ctx.translate(panX, panY);
     ctx.scale(zoom, zoom);
 
-    ctx.shadowColor = 'rgba(0,0,0,0.55)';
-    ctx.shadowBlur = 24 / zoom;
+    if (!isMobile) {
+      ctx.shadowColor = 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = 24 / zoom;
+    }
     ctx.fillStyle = scene.baseColor;
     ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-    ctx.shadowColor = 'transparent';
+    if (!isMobile) ctx.shadowColor = 'transparent';
 
     // Clip to UV square for layers
     ctx.save();
@@ -365,10 +372,16 @@ export function Canvas2D({
     if (editingMask && selectedLayer?.mask?.enabled) {
       const mBuf = store.get(selectedLayer.mask.bufferKey);
       if (mBuf) {
-        const tmp = document.createElement('canvas');
-        tmp.width = 256;
-        tmp.height = 256;
+        if (!maskOverlayRef.current) {
+          const c = document.createElement('canvas');
+          c.width = 256;
+          c.height = 256;
+          maskOverlayRef.current = c;
+        }
+        const tmp = maskOverlayRef.current;
         const tctx = tmp.getContext('2d')!;
+        tctx.globalCompositeOperation = 'source-over';
+        tctx.clearRect(0, 0, 256, 256);
         tctx.fillStyle = 'rgba(220, 60, 60, 0.38)';
         tctx.fillRect(0, 0, 256, 256);
         tctx.globalCompositeOperation = selectedLayer.mask.inverted ? 'source-over' : 'destination-out';
@@ -612,6 +625,7 @@ export function Canvas2D({
     view,
     penDraft,
     cursorWorld,
+    isMobile,
   ]);
 
   // Helper: Draw transform gizmo with 8 handles + rotate stem
@@ -1012,9 +1026,11 @@ export function Canvas2D({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = screenToWorld(e.clientX, e.clientY);
-    setCursorWorld({ x: pt.x, y: pt.y });
-    const panelId = findPanelAt(uvSpec, pt.x, pt.y);
-    onCursorMove?.(pt.x, pt.y, panelId ? uvSpec.panels[panelId].shortLabel : null);
+    if (e.pointerType !== 'touch') {
+      setCursorWorld({ x: pt.x, y: pt.y });
+      const panelId = findPanelAt(uvSpec, pt.x, pt.y);
+      onCursorMove?.(pt.x, pt.y, panelId ? uvSpec.panels[panelId].shortLabel : null);
+    }
 
     if (penDraft && !dragRef.current) {
       setPenDraft((d) => (d ? { ...d, previewX: pt.x, previewY: pt.y } : null));
@@ -1353,6 +1369,33 @@ export function Canvas2D({
             <Maximize2 size={11} />
           </button>
         </div>
+
+        {isMobile && is3DPaused && (
+          <div className="hud-pill" style={{ borderColor: 'rgba(245, 158, 11, 0.45)', paddingInline: 8 }}>
+            <span
+              className="hud-label"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                color: '#fbbf24',
+                fontSize: 10,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#f59e0b',
+                  display: 'inline-block',
+                }}
+              />
+              3D Paused
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Pen Tool active contextual bar */}

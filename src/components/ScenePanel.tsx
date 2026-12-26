@@ -200,7 +200,7 @@ export function ScenePanel({
         </div>
 
         <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Watertight 2-manifold cloth · 43 bone-fitted capsules · analytic triangle-capsule contact (
+          Watertight 2-manifold cloth · 51 bone-fitted capsules · analytic triangle-capsule contact (
           {scene.clothSim.solver === 'nedo-webgpu' ? 'NeDO WebGPU' : 'XPBD-NeDO CPU'}).{' '}
           <a
             href="https://github.com/scottstts/NeDO-Web-Sim"

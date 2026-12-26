@@ -33,6 +33,7 @@ export interface BoneFittedCapsule {
   lowFriction: boolean;
   isArm: boolean;
   isTorso: boolean;
+  isLeg: boolean;
   /** World-space endpoints used at bind creation time (for `world.addCollider({ type: 'capsule' })`). */
   bindA: [number, number, number];
   bindB: [number, number, number];
@@ -119,6 +120,7 @@ export interface ClothBodyMetrics {
   armPokeCount: number;
   shoulderPokeCount: number;
   torsoPokeCount: number;
+  legPokeCount: number;
   maxPokeDepthMm: number;
   worstPokeLabel: string;
   maxEdgeStretchRatio: number;
@@ -175,7 +177,7 @@ function convexifyPolarSlice(radii: Float32Array, blend = 1.0): void {
   }
 }
 
-function closestPointOnTri(
+export function closestPointOnTri(
   px: number, py: number, pz: number,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
@@ -1097,7 +1099,7 @@ export function buildBoneFittedColliders(
     worldA: THREE.Vector3,
     worldB: THREE.Vector3,
     radius: number,
-    opts?: { friction?: number; lowFriction?: boolean; isArm?: boolean; isTorso?: boolean }
+    opts?: { friction?: number; lowFriction?: boolean; isArm?: boolean; isTorso?: boolean; isLeg?: boolean }
   ) => {
     const boneIdx = bones.all.indexOf(bone);
     const midWorld = worldA.clone().lerp(worldB, 0.5);
@@ -1119,6 +1121,7 @@ export function buildBoneFittedColliders(
       lowFriction: opts?.lowFriction ?? false,
       isArm: opts?.isArm ?? false,
       isTorso: opts?.isTorso ?? false,
+      isLeg: opts?.isLeg ?? false,
       bindA: [worldA.x, worldA.y, worldA.z],
       bindB: [worldB.x, worldB.y, worldB.z],
       prevA: [worldA.x, worldA.y, worldA.z],
@@ -1192,7 +1195,7 @@ export function buildBoneFittedColliders(
   addCapsule('ribcage_front', bones.spine1, new THREE.Vector3(-0.072, pSpine1.y + 0.036, ribF - 0.070), new THREE.Vector3(0.072, pSpine1.y + 0.036, ribF - 0.070), 0.071, { isTorso: true });
   addCapsule('ribcage_back', bones.spine1, new THREE.Vector3(-0.072, pSpine1.y + 0.040, ribB + 0.070), new THREE.Vector3(0.072, pSpine1.y + 0.040, ribB + 0.070), 0.071, { isTorso: true });
 
-  // 4. Upper Chest, Pecs, Scapula & Traps (fitted flush to Mint.gg chest & shoulder ridge!)
+  // 4. Upper Chest, Pecs, Scapula, Traps, Acromion & Axilla (eliminates over-shoulder clipping across poses!)
   const chest = hasVerts ? fitTorsoBandStats(verts, 1.30, 1.44, 0.22, isArmVert) : null;
   const chFront = chest?.found ? chest.zMax : 0.120;
   const chBack = chest?.found ? chest.zMin : -0.151;
@@ -1206,9 +1209,14 @@ export function buildBoneFittedColliders(
   addCapsule('pec_R', bones.spine2, new THREE.Vector3(-0.064, pSpine2.y - 0.015, chFront - 0.062), new THREE.Vector3(-0.118, pSpine2.y + 0.044, chFront - 0.068), 0.052, { isTorso: true });
   addCapsule('clavicle_L', bones.spine2, new THREE.Vector3(0.065, 1.426, 0.040), new THREE.Vector3(0.145, 1.430, 0.012), 0.039, { isTorso: true });
   addCapsule('clavicle_R', bones.spine2, new THREE.Vector3(-0.065, 1.426, 0.040), new THREE.Vector3(-0.145, 1.430, 0.012), 0.039, { isTorso: true });
-  // Slim sloped trapezius ridge flush to Mint.gg measured yMax=1.520 (x=0.08) -> 1.501 (x=0.14)
-  addCapsule('trap_L', bones.spine2, new THREE.Vector3(0.074, 1.464, -0.056), new THREE.Vector3(0.150, 1.454, -0.050), 0.042, { isTorso: true });
-  addCapsule('trap_R', bones.spine2, new THREE.Vector3(-0.074, 1.464, -0.056), new THREE.Vector3(-0.150, 1.454, -0.050), 0.042, { isTorso: true });
+  // Raised trapezius ridge flush to Mint.gg yMax=1.520
+  addCapsule('trap_L', bones.spine2, new THREE.Vector3(0.072, 1.474, -0.056), new THREE.Vector3(0.148, 1.464, -0.050), 0.048, { isTorso: true });
+  addCapsule('trap_R', bones.spine2, new THREE.Vector3(-0.072, 1.474, -0.056), new THREE.Vector3(-0.148, 1.464, -0.050), 0.048, { isTorso: true });
+  // Shoulder-tracked acromion ridges + torso-tracked axilla guards
+  addCapsule('acromion_L', bones.leftShoulder, new THREE.Vector3(0.115, 1.454, -0.048), new THREE.Vector3(0.178, 1.440, -0.046), 0.054, { friction: 0.22, isTorso: true });
+  addCapsule('acromion_R', bones.rightShoulder, new THREE.Vector3(-0.115, 1.454, -0.048), new THREE.Vector3(-0.178, 1.440, -0.046), 0.054, { friction: 0.22, isTorso: true });
+  addCapsule('axilla_L', bones.spine2, new THREE.Vector3(0.132, 1.352, -0.036), new THREE.Vector3(0.158, 1.368, -0.044), 0.052, { friction: 0.20, isTorso: true });
+  addCapsule('axilla_R', bones.spine2, new THREE.Vector3(-0.132, 1.352, -0.036), new THREE.Vector3(-0.158, 1.368, -0.044), 0.052, { friction: 0.20, isTorso: true });
   // Rear shoulder-blade capsules covering Mint.gg zBack=-0.151..-0.137 without lifting shoulder top
   addCapsule('scapula_L', bones.spine2, new THREE.Vector3(0.088, 1.404, chBack + 0.054), new THREE.Vector3(0.156, 1.412, chBack + 0.058), 0.055, { isTorso: true });
   addCapsule('scapula_R', bones.spine2, new THREE.Vector3(-0.088, 1.404, chBack + 0.054), new THREE.Vector3(-0.156, 1.412, chBack + 0.058), 0.055, { isTorso: true });
@@ -1216,24 +1224,24 @@ export function buildBoneFittedColliders(
   // 5. Neck (recessed -4mm inside collar rim so it guides without fighting pinned collar vertices!)
   addCapsule('neck', bones.neck, addV(pNeck, 0, -0.02, -0.020), addV(pHead, 0, 0.01, -0.004), 0.046, { friction: 0.24, isTorso: true });
 
-  // 6. Arm-tracked 3-part anatomical deltoid capsules (rotate 1:1 with leftArm/rightArm and match elliptical Z thickness!)
+  // 6. Arm-tracked 3-part anatomical deltoid capsules (+4mm clearance across aggressive swings!)
   void pLSh;
   void pRSh;
   for (const [side, sgn, armBone] of [['L', 1, bones.leftArm], ['R', -1, bones.rightArm]] as const) {
-    addCapsule(`deltoid_cap_${side}`, armBone, new THREE.Vector3(sgn * 0.162, 1.442, -0.048), new THREE.Vector3(sgn * 0.204, 1.428, -0.046), 0.054, { friction: 0.22, isArm: true });
-    addCapsule(`deltoid_front_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.416, -0.008), new THREE.Vector3(sgn * 0.194, 1.404, -0.016), 0.050, { friction: 0.20, isArm: true });
-    addCapsule(`deltoid_rear_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.422, -0.082), new THREE.Vector3(sgn * 0.198, 1.412, -0.072), 0.052, { friction: 0.20, isArm: true });
+    addCapsule(`deltoid_cap_${side}`, armBone, new THREE.Vector3(sgn * 0.162, 1.442, -0.048), new THREE.Vector3(sgn * 0.204, 1.428, -0.046), 0.058, { friction: 0.22, isArm: true });
+    addCapsule(`deltoid_front_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.416, -0.008), new THREE.Vector3(sgn * 0.194, 1.404, -0.016), 0.055, { friction: 0.20, isArm: true });
+    addCapsule(`deltoid_rear_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.422, -0.082), new THREE.Vector3(sgn * 0.198, 1.412, -0.072), 0.056, { friction: 0.20, isArm: true });
   }
 
-  // 7. Upper Arms / Biceps (2 overlapping slice-fitted capsules per arm centered on ACTUAL flesh!)
+  // 7. Upper Arms / Biceps (2 overlapping slice-fitted capsules per arm with +8mm swing pad!)
   const armSpecs: ReadonlyArray<[string, THREE.Bone, THREE.Bone, string, string, THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
     ['L', bones.leftArm, bones.leftForeArm, 'LeftArm', 'LeftForeArm', pLArm, pLElbow, pLWrist],
     ['R', bones.rightArm, bones.rightForeArm, 'RightArm', 'RightForeArm', pRArm, pRElbow, pRWrist],
   ];
   for (const [side, armBone, foreBone, armName, foreName, pA, pF, pH] of armSpecs) {
     if (hasVerts) {
-      const bicepU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(armName), pA, pF, 0.06, 0.56, 0.004, 0.048, 0.068);
-      const bicepL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(armName), pA, pF, 0.48, 0.98, 0.004, 0.042, 0.060);
+      const bicepU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(armName), pA, pF, 0.06, 0.56, 0.008, 0.052, 0.074);
+      const bicepL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(armName), pA, pF, 0.48, 0.98, 0.008, 0.046, 0.066);
       const foreU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(foreName), pF, pH, 0.00, 0.55, 0.002, 0.032, 0.050);
       const foreL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(foreName), pF, pH, 0.50, 1.00, 0.002, 0.025, 0.040);
       addCapsule(`bicep_u_${side}`, armBone, bicepU.a, bicepU.b, bicepU.radius, { friction: 0.20, isArm: true });
@@ -1241,29 +1249,36 @@ export function buildBoneFittedColliders(
       addCapsule(`forearm_u_${side}`, foreBone, foreU.a, foreU.b, foreU.radius, { friction: 0.12, lowFriction: true, isArm: true });
       addCapsule(`forearm_l_${side}`, foreBone, foreL.a, foreL.b, foreL.radius, { friction: 0.08, lowFriction: true, isArm: true });
     } else {
-      addCapsule(`bicep_u_${side}`, armBone, pA.clone().lerp(pF, 0.04), pA.clone().lerp(pF, 0.56), 0.054, { friction: 0.20, isArm: true });
-      addCapsule(`bicep_l_${side}`, armBone, pA.clone().lerp(pF, 0.48), pA.clone().lerp(pF, 0.98), 0.046, { friction: 0.18, isArm: true });
+      addCapsule(`bicep_u_${side}`, armBone, pA.clone().lerp(pF, 0.04), pA.clone().lerp(pF, 0.56), 0.058, { friction: 0.20, isArm: true });
+      addCapsule(`bicep_l_${side}`, armBone, pA.clone().lerp(pF, 0.48), pA.clone().lerp(pF, 0.98), 0.050, { friction: 0.18, isArm: true });
       addCapsule(`forearm_u_${side}`, foreBone, pF.clone().lerp(pH, 0.0), pF.clone().lerp(pH, 0.55), 0.036, { friction: 0.12, lowFriction: true, isArm: true });
       addCapsule(`forearm_l_${side}`, foreBone, pF.clone().lerp(pH, 0.50), pF.clone().lerp(pH, 1.0), 0.028, { friction: 0.08, lowFriction: true, isArm: true });
     }
   }
 
-  // 8. Thighs & Shins (low friction so swinging legs don't snag hems, robes, or dresses)
-  const legSpecs: ReadonlyArray<[string, THREE.Bone, THREE.Bone, string, THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
-    ['L', bones.leftUpLeg, bones.leftLeg, 'LeftUpLeg', pLUpLeg, pLKnee, wp(bones.leftFoot)],
-    ['R', bones.rightUpLeg, bones.rightLeg, 'RightUpLeg', pRUpLeg, pRKnee, wp(bones.rightFoot)],
+  // 8. Thighs, Knees, Calves & Shins (51 total capsules; low-friction dress/robe collision!)
+  const legSpecs: ReadonlyArray<[string, THREE.Bone, THREE.Bone, string, string, THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
+    ['L', bones.leftUpLeg, bones.leftLeg, 'LeftUpLeg', 'LeftLeg', pLUpLeg, pLKnee, wp(bones.leftFoot)],
+    ['R', bones.rightUpLeg, bones.rightLeg, 'RightUpLeg', 'RightLeg', pRUpLeg, pRKnee, wp(bones.rightFoot)],
   ];
-  for (const [side, upBone, legBone, upName, pU, pK, pFt] of legSpecs) {
+  for (const [side, upBone, legBone, upName, legName, pU, pK, pFt] of legSpecs) {
     if (hasVerts) {
-      const thU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.10, 0.52, 0.002 + shortsBoost, 0.064, 0.100);
-      const thL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.48, 0.94, 0.002 + shortsBoost * 0.7, 0.052, 0.088);
-      addCapsule(`thigh_u_${side}`, upBone, thU.a, thU.b, thU.radius, { friction: 0.12, lowFriction: true });
-      addCapsule(`thigh_l_${side}`, upBone, thL.a, thL.b, thL.radius, { friction: 0.10, lowFriction: true });
+      const thU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.10, 0.52, 0.008 + shortsBoost, 0.070, 0.106);
+      const thL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.48, 0.94, 0.008 + shortsBoost * 0.7, 0.058, 0.094);
+      const calfU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(legName), pK, pFt, 0.06, 0.54, 0.007, 0.052, 0.076);
+      const shinL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(legName), pK, pFt, 0.48, 0.92, 0.006, 0.042, 0.062);
+      addCapsule(`thigh_u_${side}`, upBone, thU.a, thU.b, thU.radius, { friction: 0.10, lowFriction: true, isLeg: true });
+      addCapsule(`thigh_l_${side}`, upBone, thL.a, thL.b, thL.radius, { friction: 0.10, lowFriction: true, isLeg: true });
+      addCapsule(`knee_${side}`, legBone, pK.clone().lerp(pU, 0.06), pK.clone().lerp(pFt, 0.08), clamp(thL.radius * 0.94, 0.058, 0.072), { friction: 0.08, lowFriction: true, isLeg: true });
+      addCapsule(`calf_u_${side}`, legBone, calfU.a, calfU.b, calfU.radius, { friction: 0.08, lowFriction: true, isLeg: true });
+      addCapsule(`shin_l_${side}`, legBone, shinL.a, shinL.b, shinL.radius, { friction: 0.08, lowFriction: true, isLeg: true });
     } else {
-      addCapsule(`thigh_u_${side}`, upBone, pU.clone().lerp(pK, 0.10), pU.clone().lerp(pK, 0.52), 0.082 + shortsBoost, { friction: 0.12, lowFriction: true });
-      addCapsule(`thigh_l_${side}`, upBone, pU.clone().lerp(pK, 0.48), pU.clone().lerp(pK, 0.94), 0.068 + shortsBoost * 0.7, { friction: 0.10, lowFriction: true });
+      addCapsule(`thigh_u_${side}`, upBone, pU.clone().lerp(pK, 0.10), pU.clone().lerp(pK, 0.52), 0.088 + shortsBoost, { friction: 0.10, lowFriction: true, isLeg: true });
+      addCapsule(`thigh_l_${side}`, upBone, pU.clone().lerp(pK, 0.48), pU.clone().lerp(pK, 0.94), 0.074 + shortsBoost * 0.7, { friction: 0.10, lowFriction: true, isLeg: true });
+      addCapsule(`knee_${side}`, legBone, pK.clone().lerp(pU, 0.06), pK.clone().lerp(pFt, 0.08), 0.064, { friction: 0.08, lowFriction: true, isLeg: true });
+      addCapsule(`calf_u_${side}`, legBone, pK.clone().lerp(pFt, 0.06), pK.clone().lerp(pFt, 0.54), 0.060, { friction: 0.08, lowFriction: true, isLeg: true });
+      addCapsule(`shin_l_${side}`, legBone, pK.clone().lerp(pFt, 0.48), pK.clone().lerp(pFt, 0.92), 0.048, { friction: 0.08, lowFriction: true, isLeg: true });
     }
-    addCapsule(`shin_${side}`, legBone, pK.clone().lerp(pFt, 0.06), pK.clone().lerp(pFt, 0.88), 0.048, { friction: 0.08, lowFriction: true });
   }
 
   return capsules;
@@ -1482,7 +1497,7 @@ export function conformGarmentToBodyField(
         excludeHead: true,
       });
       if (hit.hit && hit.dist < 0.12) {
-        const targetOff = Math.abs(x) > 0.15 ? 0.0075 : 0.0060;
+        const targetOff = Math.abs(x) > 0.15 ? 0.0095 : 0.0085;
         const wrapBlend = isShoulder ? 0.88 : smoothstep(1.30, 1.38, y) * 0.82;
         if (hit.signedDist < targetOff) {
           x = hit.x + hit.nx * targetOff;
@@ -1650,8 +1665,15 @@ export function measureClothBodyMetrics(
   let armPokeCount = 0;
   let shoulderPokeCount = 0;
   let torsoPokeCount = 0;
+  let legPokeCount = 0;
   let maxPokeDepthMm = 0;
   let worstPokeLabel = '';
+
+  let simMinY = 0.82;
+  for (let i = 0; i < partFlags.length; i++) {
+    const sy = simPos[i * 3 + 1];
+    if (sy < simMinY) simMinY = sy;
+  }
 
   if (mannequinMesh && mannequinMesh.geometry?.attributes.position) {
     mannequinMesh.skeleton.update();
@@ -1740,9 +1762,10 @@ export function measureClothBodyMetrics(
     }
     shoulderAvgGapMm = shCnt > 0 ? shSum / shCnt : 0;
 
-    // Bin cloth triangles by Y for fast skin-vertex poke-through detection
+    // Bin cloth triangles by Y for fast skin-vertex poke-through detection (covers dresses/robes!)
     const BINS = 32;
-    const minY = 0.72, maxY = 1.60;
+    const minY = Math.min(0.72, simMinY - 0.05);
+    const maxY = 1.60;
     const scaleY = BINS / (maxY - minY);
     const bins: number[][] = Array.from({ length: BINS }, () => []);
     const nT = simTris.length / 3;
@@ -1815,11 +1838,12 @@ export function measureClothBodyMetrics(
       return false;
     };
 
+    const yCheckFloor = Math.max(0.18, simMinY + 0.04);
     for (let si = 0; si < nSkin; si++) {
       if (armFlag[si] === 2) continue;
       const o = si * 3;
       const sx = posedPos[o], sy = posedPos[o + 1], sz = posedPos[o + 2];
-      if (sy < 0.85 || sy > 1.50) continue;
+      if (sy < yCheckFloor || sy > 1.50) continue;
       const snx = posedNorm[o], sny = posedNorm[o + 1], snz = posedNorm[o + 2];
       const bin = Math.floor((sy - minY) * scaleY);
       if (bin < 0 || bin >= BINS) continue;
@@ -1850,13 +1874,15 @@ export function measureClothBodyMetrics(
       if (bestPoke > 0 && !nearBorder(sx, sy, sz)) {
         const isArm = armFlag[si] === 1;
         const isSh = sy > 1.38;
+        const isLeg = !isArm && sy < 0.84;
         if (isArm) armPokeCount++;
         else if (isSh) shoulderPokeCount++;
+        else if (isLeg) legPokeCount++;
         else torsoPokeCount++;
         const mm = bestPoke * 1000;
         if (mm > maxPokeDepthMm) {
           maxPokeDepthMm = mm;
-          worstPokeLabel = isArm ? 'arm/bicep' : isSh ? 'shoulder' : 'torso';
+          worstPokeLabel = isArm ? 'arm/bicep' : isSh ? 'shoulder' : isLeg ? 'leg' : 'torso';
         }
       }
     }
@@ -1871,6 +1897,7 @@ export function measureClothBodyMetrics(
     armPokeCount,
     shoulderPokeCount,
     torsoPokeCount,
+    legPokeCount,
     maxPokeDepthMm: Number(maxPokeDepthMm.toFixed(2)),
     worstPokeLabel,
     maxEdgeStretchRatio: Number(maxStretch.toFixed(4)),

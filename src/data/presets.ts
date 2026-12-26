@@ -878,9 +878,9 @@ export const STUDIO_PRESETS: StudioPreset[] = [
         chevronDepth: 0.3,
         transform: {
           x: UV_RECTS.collar.x + UV_RECTS.collar.w / 2,
-          y: UV_RECTS.collar.y + UV_RECTS.collar.h * 0.22,
+          y: UV_RECTS.collar.y + UV_RECTS.collar.h * 0.80,
           width: UV_RECTS.collar.w + 40,
-          height: 16,
+          height: 18,
           rotation: 0,
         },
       },

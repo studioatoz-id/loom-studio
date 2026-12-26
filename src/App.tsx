@@ -177,6 +177,16 @@ export function App() {
   const splitDragRef = useRef<boolean>(false);
   const workAreaRef = useRef<HTMLDivElement>(null);
   const rafCompositeRef = useRef<number | null>(null);
+  const pbrDirtyRef = useRef<boolean>(false);
+  const is3DPaused = (isMobile && mobileTab !== '3d') || (!isMobile && layout === '2d');
+  const is3DPausedRef = useRef(is3DPaused);
+  const isMobileRef = useRef(isMobile);
+  const layersRef = useRef(layers);
+  const sceneRef = useRef(scene);
+  is3DPausedRef.current = is3DPaused;
+  isMobileRef.current = isMobile;
+  layersRef.current = layers;
+  sceneRef.current = scene;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -188,6 +198,8 @@ export function App() {
     () => getGarmentUVSpec(scene.garment, scene.collar),
     [scene.garment, scene.collar]
   );
+  const uvSpecRef = useRef(uvSpec);
+  uvSpecRef.current = uvSpec;
 
   // Sync brush color when fgColor changes
   useEffect(() => {
@@ -205,6 +217,28 @@ export function App() {
   // Re-composite layer stack into Color + Roughness + Metallic + Bump textures
   const runCompositeNow = useCallback(
     (layersSnapshot: Layer[], baseColor: string, uv: ReturnType<typeof getGarmentUVSpec>, res: 1024 | 2048) => {
+      if (is3DPausedRef.current) {
+        pbrDirtyRef.current = true;
+        const ch = sceneRef.current.channelView;
+        const needsColorTarget =
+          (ch !== 'material' && ch !== 'color') ||
+          layersSnapshot.some((l) => l.visible && (l.mask?.enabled || l.clipToBelow || l.blendMode !== 'normal'));
+        if (needsColorTarget) {
+          compositeLayerStack(
+            layersSnapshot,
+            storeRef.current,
+            uv,
+            baseColor,
+            0.88,
+            targetsRef.current,
+            isMobileRef.current ? 512 : res,
+            false
+          );
+        }
+        setTextureVersion((v) => v + 1);
+        return;
+      }
+      pbrDirtyRef.current = false;
       compositeLayerStack(
         layersSnapshot,
         storeRef.current,
@@ -220,13 +254,31 @@ export function App() {
     []
   );
 
+  // Flush full-resolution PBR composite as soon as the 3D viewport becomes active again
+  useEffect(() => {
+    if (!is3DPaused && pbrDirtyRef.current) {
+      pbrDirtyRef.current = false;
+      compositeLayerStack(
+        layersRef.current,
+        storeRef.current,
+        uvSpecRef.current,
+        sceneRef.current.baseColor,
+        0.88,
+        targetsRef.current,
+        sceneRef.current.textureQuality,
+        true
+      );
+      setTextureVersion((v) => v + 1);
+    }
+  }, [is3DPaused]);
+
   const scheduleComposite = useCallback(() => {
     if (rafCompositeRef.current !== null) return;
     rafCompositeRef.current = requestAnimationFrame(() => {
       rafCompositeRef.current = null;
-      runCompositeNow(layers, scene.baseColor, uvSpec, scene.textureQuality);
+      runCompositeNow(layersRef.current, sceneRef.current.baseColor, uvSpecRef.current, sceneRef.current.textureQuality);
     });
-  }, [layers, scene.baseColor, scene.textureQuality, uvSpec, runCompositeNow]);
+  }, [runCompositeNow]);
 
   // Re-composite whenever layers, baseColor, uvSpec, or resolution change
   useEffect(() => {
@@ -236,10 +288,10 @@ export function App() {
   // Re-composite when async SVG/Bitmap assets finish decoding
   useEffect(() => {
     setOnAssetLoaded(() => {
-      runCompositeNow(layers, scene.baseColor, uvSpec, scene.textureQuality);
+      runCompositeNow(layersRef.current, sceneRef.current.baseColor, uvSpecRef.current, sceneRef.current.textureQuality);
     });
     return () => setOnAssetLoaded(null);
-  }, [layers, scene.baseColor, scene.textureQuality, uvSpec, runCompositeNow]);
+  }, [runCompositeNow]);
 
   const pushHistory = useCallback(
     (bufferKeysToSnap: string[] = []) => {
@@ -999,77 +1051,82 @@ export function App() {
           onTriggerUpload={() => fileInputRef.current?.click()}
         />
 
-        {(show3D || show2D) && (
-          <div ref={workAreaRef} className="viewports-area">
-            {show3D && (
-              <div
-                style={{
-                  flex: !isMobile && layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%',
-                  display: 'flex',
-                  minWidth: 0,
-                  minHeight: 0,
-                }}
-              >
-                <Viewport3D
-                  ref={viewport3DRef}
-                  scene={scene}
-                  textureTargets={targetsRef.current}
-                  textureVersion={textureVersion}
-                  onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
-                  onPaint3DStroke={handlePaint3DStroke}
-                  onTriggerMotionUpload={() => motionInputRef.current?.click()}
-                  onNotify={showToast}
-                />
-              </div>
-            )}
-
-            {!isMobile && layout === 'split' && (
-              <div
-                className="split-handle"
-                onMouseDown={() => {
-                  splitDragRef.current = true;
-                }}
-                title="Drag to resize 3D / 2D viewports"
-              />
-            )}
-
-            {show2D && (
-              <div style={{ flex: isMobile ? '1 1 100%' : '1 1 0%', display: 'flex', minWidth: 0, minHeight: 0 }}>
-                <Canvas2D
-                  layers={layers}
-                  selectedLayerId={selectedLayerId}
-                  editingMask={editingMask}
-                  tool={tool}
-                  brush={brush}
-                  foregroundColor={fgColor}
-                  scene={scene}
-                  uvSpec={uvSpec}
-                  store={storeRef.current}
-                  textureTargets={targetsRef.current}
-                  textureVersion={textureVersion}
-                  selectedNodeId={selectedNodeId}
-                  onSelectLayer={(id) => {
-                    setSelectedLayerId(id);
-                    setEditingMask(false);
-                  }}
-                  onSelectNode={setSelectedNodeId}
-                  onUpdateLayer={updateLayer}
-                  onCreateLayer={createLayer}
-                  onBrushStroke={handleBrushStroke}
-                  onSampleColor={(hex) => {
-                    setFgColor(hex);
-                    setTool('brush');
-                    showToast(`Sampled ${hex}`);
-                  }}
-                  onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
-                  onDropFiles={handleFilesImport}
-                  onCursorMove={(x, y, panel) => setCursorInfo({ x: Math.round(x), y: Math.round(y), panel })}
-                  onBeginHistoryBatch={() => pushHistory()}
-                />
-              </div>
-            )}
+        <div
+          ref={workAreaRef}
+          className="viewports-area"
+          style={{ display: show3D || show2D ? 'flex' : 'none' }}
+        >
+          <div
+            style={{
+              flex: !isMobile && layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%',
+              display: show3D ? 'flex' : 'none',
+              minWidth: 0,
+              minHeight: 0,
+            }}
+          >
+            <Viewport3D
+              ref={viewport3DRef}
+              scene={scene}
+              textureTargets={targetsRef.current}
+              textureVersion={textureVersion}
+              paused={is3DPaused}
+              onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+              onPaint3DStroke={handlePaint3DStroke}
+              onTriggerMotionUpload={() => motionInputRef.current?.click()}
+              onNotify={showToast}
+            />
           </div>
-        )}
+
+          {!isMobile && layout === 'split' && (
+            <div
+              className="split-handle"
+              onMouseDown={() => {
+                splitDragRef.current = true;
+              }}
+              title="Drag to resize 3D / 2D viewports"
+            />
+          )}
+
+          {show2D && (
+            <div style={{ flex: isMobile ? '1 1 100%' : '1 1 0%', display: 'flex', minWidth: 0, minHeight: 0 }}>
+              <Canvas2D
+                layers={layers}
+                selectedLayerId={selectedLayerId}
+                editingMask={editingMask}
+                tool={tool}
+                brush={brush}
+                foregroundColor={fgColor}
+                scene={scene}
+                uvSpec={uvSpec}
+                store={storeRef.current}
+                textureTargets={targetsRef.current}
+                textureVersion={textureVersion}
+                selectedNodeId={selectedNodeId}
+                isMobile={isMobile}
+                is3DPaused={is3DPaused}
+                onSelectLayer={(id) => {
+                  setSelectedLayerId(id);
+                  setEditingMask(false);
+                }}
+                onSelectNode={setSelectedNodeId}
+                onUpdateLayer={updateLayer}
+                onCreateLayer={createLayer}
+                onBrushStroke={handleBrushStroke}
+                onSampleColor={(hex) => {
+                  setFgColor(hex);
+                  setTool('brush');
+                  showToast(`Sampled ${hex}`);
+                }}
+                onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+                onDropFiles={handleFilesImport}
+                onCursorMove={(x, y, panel) => {
+                  if (!isMobile) setCursorInfo({ x: Math.round(x), y: Math.round(y), panel });
+                }}
+                onBeginHistoryBatch={() => pushHistory()}
+              />
+            </div>
+          )}
+        </div>
 
         {/* Right Substance-style Studio Inspector (full-width pane on mobile tab) */}
         {showInspector && (
@@ -1240,7 +1297,11 @@ export function App() {
       <footer className="statusbar">
         <div className="statusbar-group">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="status-dot" /> LIVE SYNC
+            <span
+              className="status-dot"
+              style={is3DPaused ? { background: '#f59e0b', boxShadow: '0 0 6px rgba(245, 158, 11, 0.7)' } : undefined}
+            />{' '}
+            {is3DPaused ? '3D PAUSED' : 'LIVE SYNC'}
           </span>
           <span className="status-hint">{toolHints[tool]}</span>
         </div>

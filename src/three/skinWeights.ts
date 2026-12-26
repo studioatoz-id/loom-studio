@@ -502,8 +502,8 @@ export function paintUnifiedGarmentWeights(
       let wLLeg = 0;
       let wRLeg = 0;
       if (y < 0.96 && (name === 'front' || name === 'back' || name === 'hem')) {
-        const legFade = smoothstep(0.96, 0.72, y) * 0.34;
-        const shinFade = y < 0.52 ? smoothstep(0.52, 0.18, y) * 0.20 : 0;
+        const legFade = smoothstep(0.96, 0.72, y) * 0.24;
+        const shinFade = y < 0.52 ? smoothstep(0.52, 0.18, y) * 0.14 : 0;
         const sideL = smoothstep(-0.02, 0.12, x);
         const sideR = smoothstep(-0.02, 0.12, -x);
         wLUpLeg = legFade * sideL;
