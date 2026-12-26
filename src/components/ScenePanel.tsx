@@ -1,0 +1,372 @@
+import { FileUp, Pause, Play } from 'lucide-react';
+import { MOTION_PRESETS } from '../three/motionLibrary';
+import { STUDIO_SWATCHES } from '../types/studio';
+import type {
+  BackdropPreset,
+  CollarStyle,
+  FabricType,
+  GarmentType,
+  LightingPreset,
+  MannequinMode,
+  MotionPoseId,
+  SceneSettings,
+} from '../types/studio';
+
+interface ScenePanelProps {
+  scene: SceneSettings;
+  onUpdateScene: (patch: Partial<SceneSettings>) => void;
+  onTriggerMotionUpload: () => void;
+}
+
+const GARMENTS: Array<{ id: GarmentType; label: string; desc: string }> = [
+  { id: 'soccer-jersey', label: 'Soccer Jersey', desc: 'Tapered athletic cut' },
+  { id: 'crew-tshirt', label: 'Crewneck Tee', desc: 'Heavyweight boxy fit' },
+  { id: 'long-sleeve', label: 'Long-Sleeve Kit', desc: 'Fitted sleeves + cuffs' },
+  { id: 'tank-top', label: 'Athletic Tank', desc: 'Sleeveless scoop cut' },
+];
+
+const FABRICS: Array<{ id: FabricType; label: string }> = [
+  { id: 'athletic-mesh', label: 'Birdseye Mesh' },
+  { id: 'cotton-jersey', label: 'Combed Cotton' },
+  { id: 'heavy-pique', label: 'Heavy Piqué' },
+  { id: 'satin-sub', label: 'Satin Sublimation' },
+];
+
+export function ScenePanel({ scene, onUpdateScene, onTriggerMotionUpload }: ScenePanelProps) {
+  return (
+    <div className="inspector-scroll">
+      {/* Mannequin & Stock / Mixamo Motion */}
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Mannequin &amp; Motion</span>
+          <button
+            className={`toggle-chip ${scene.motionPlaying ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ motionPlaying: !scene.motionPlaying })}
+          >
+            {scene.motionPlaying ? <Pause size={10} /> : <Play size={10} />}
+            {scene.motionPlaying ? 'Pause' : 'Play'}
+          </button>
+        </div>
+
+        <div className="segmented" style={{ width: '100%', marginBottom: 8 }}>
+          {([
+            { id: 'matte-white', label: 'White' },
+            { id: 'graphite', label: 'Graphite' },
+            { id: 'ghost', label: 'Ghost' },
+          ] as Array<{ id: MannequinMode; label: string }>).map((m) => (
+            <button
+              key={m.id}
+              className={`segmented-btn ${scene.mannequinMode === m.id ? 'active' : ''}`}
+              style={{ flex: 1 }}
+              onClick={() => onUpdateScene({ mannequinMode: m.id })}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="prop-grid-2" style={{ marginBottom: 8 }}>
+          {MOTION_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              className={`toggle-chip ${scene.pose === p.id ? 'active' : ''}`}
+              style={{ justifyContent: 'center', fontSize: 10.5 }}
+              onClick={() =>
+                onUpdateScene({
+                  pose: p.id as MotionPoseId,
+                  motionPlaying: p.defaultPlaying,
+                })
+              }
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <div className="prop-field-label">
+            <span>Playback Speed</span>
+            <span className="prop-val">{scene.motionSpeed.toFixed(1)}×</span>
+          </div>
+          <input
+            type="range"
+            min={0.2}
+            max={2.0}
+            step={0.1}
+            value={scene.motionSpeed}
+            onChange={(e) => onUpdateScene({ motionSpeed: Number(e.target.value) })}
+          />
+        </div>
+
+        <button
+          id="btn-scene-import-motion"
+          className="btn"
+          style={{ width: '100%', marginBottom: 6 }}
+          onClick={onTriggerMotionUpload}
+        >
+          <FileUp size={12} /> Import Mixamo / MotionBricks (.fbx/.glb)
+        </button>
+        {scene.customMotionName && (
+          <div style={{ fontSize: 10, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+            Active clip: {scene.customMotionName}
+          </div>
+        )}
+      </div>
+
+      {/* Full Soccer Kit (Shorts + Socks) */}
+      {scene.mannequinMode !== 'ghost' && (
+        <div className="inspector-section">
+          <div className="section-header">
+            <span className="section-title">Full Kit Accessories</span>
+            <button
+              className={`toggle-chip ${scene.showFullKit ? 'active' : ''}`}
+              onClick={() => onUpdateScene({ showFullKit: !scene.showFullKit })}
+            >
+              {scene.showFullKit ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {scene.showFullKit && (
+            <div className="prop-grid-2">
+              <div className="prop-field">
+                <span className="prop-field-label">Shorts</span>
+                <div className="color-row">
+                  <input
+                    type="color"
+                    value={scene.shortsColor}
+                    onChange={(e) => onUpdateScene({ shortsColor: e.target.value })}
+                  />
+                  <input
+                    type="text"
+                    value={scene.shortsColor}
+                    onChange={(e) => onUpdateScene({ shortsColor: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="prop-field">
+                <span className="prop-field-label">Socks</span>
+                <div className="color-row">
+                  <input
+                    type="color"
+                    value={scene.socksColor}
+                    onChange={(e) => onUpdateScene({ socksColor: e.target.value })}
+                  />
+                  <input
+                    type="text"
+                    value={scene.socksColor}
+                    onChange={(e) => onUpdateScene({ socksColor: e.target.value })}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Garment Silhouette</span>
+        </div>
+        <div className="prop-grid-2">
+          {GARMENTS.map((g) => (
+            <button
+              key={g.id}
+              className={`toggle-chip ${scene.garment === g.id ? 'active' : ''}`}
+              style={{ height: 42, flexDirection: 'column', alignItems: 'flex-start', padding: '5px 8px', gap: 1 }}
+              onClick={() => onUpdateScene({ garment: g.id })}
+            >
+              <span style={{ fontWeight: 600, fontSize: 11 }}>{g.label}</span>
+              <span style={{ fontSize: 9.5, opacity: 0.7 }}>{g.desc}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Collar Style</span>
+        </div>
+        <div className="segmented" style={{ width: '100%' }}>
+          {([
+            { id: 'crew', label: 'Crew' },
+            { id: 'v-neck', label: 'V-Neck' },
+            { id: 'mandarin', label: 'Mandarin' },
+          ] as Array<{ id: CollarStyle; label: string }>).map((c) => (
+            <button
+              key={c.id}
+              id={`btn-collar-${c.id}`}
+              className={`segmented-btn ${scene.collar === c.id ? 'active' : ''}`}
+              style={{ flex: 1 }}
+              onClick={() => onUpdateScene({ collar: c.id })}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Fabric Material</span>
+        </div>
+        <select
+          id="select-fabric"
+          style={{ width: '100%', marginBottom: 8 }}
+          value={scene.fabric}
+          onChange={(e) => onUpdateScene({ fabric: e.target.value as FabricType })}
+        >
+          {FABRICS.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <div className="prop-field-label">
+            <span>Weave Normal Strength</span>
+            <span className="prop-val">{Math.round(scene.fabricStrength * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1.6}
+            step={0.05}
+            value={scene.fabricStrength}
+            onChange={(e) => onUpdateScene({ fabricStrength: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-row" style={{ marginBottom: 4 }}>
+          <span className="prop-label">Garment Base Color</span>
+          <div className="color-row">
+            <input
+              type="color"
+              value={scene.baseColor}
+              onChange={(e) => onUpdateScene({ baseColor: e.target.value })}
+            />
+            <input
+              type="text"
+              value={scene.baseColor}
+              onChange={(e) => onUpdateScene({ baseColor: e.target.value })}
+            />
+          </div>
+        </div>
+        <div className="swatch-grid">
+          {STUDIO_SWATCHES.map((hex) => (
+            <button
+              key={hex}
+              className="swatch-dot"
+              style={{ background: hex }}
+              onClick={() => onUpdateScene({ baseColor: hex })}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Studio Stage &amp; Lighting</span>
+        </div>
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <span className="prop-field-label">Lighting Rig</span>
+          <div className="segmented" style={{ width: '100%' }}>
+            {(['studio', 'dramatic', 'daylight'] as LightingPreset[]).map((l) => (
+              <button
+                key={l}
+                className={`segmented-btn ${scene.lighting === l ? 'active' : ''}`}
+                style={{ flex: 1, textTransform: 'capitalize' }}
+                onClick={() => onUpdateScene({ lighting: l })}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <span className="prop-field-label">Stage Backdrop</span>
+          <div className="segmented" style={{ width: '100%', flexWrap: 'wrap' }}>
+            {([
+              { id: 'studio-grid', label: 'Grid' },
+              { id: 'charcoal', label: 'Dark' },
+              { id: 'crimson-stage', label: 'Red' },
+              { id: 'cyclorama', label: 'Light' },
+              { id: 'transparent', label: 'Alpha' },
+            ] as Array<{ id: BackdropPreset; label: string }>).map((b) => (
+              <button
+                key={b.id}
+                className={`segmented-btn ${scene.backdrop === b.id ? 'active' : ''}`}
+                style={{ flex: 1, fontSize: 10, padding: '0 4px' }}
+                onClick={() => onUpdateScene({ backdrop: b.id })}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="prop-grid-2" style={{ marginBottom: 8 }}>
+          <button
+            className={`toggle-chip ${scene.showFloorGrid ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showFloorGrid: !scene.showFloorGrid })}
+          >
+            Floor Grid
+          </button>
+          <button
+            className={`toggle-chip ${scene.turntable ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ turntable: !scene.turntable })}
+          >
+            Turntable
+          </button>
+        </div>
+
+        <div className="prop-row">
+          <span className="prop-label">3D Texture Res</span>
+          <div className="segmented">
+            {([1024, 2048] as const).map((res) => (
+              <button
+                key={res}
+                className={`segmented-btn ${scene.textureQuality === res ? 'active' : ''}`}
+                onClick={() => onUpdateScene({ textureQuality: res })}
+              >
+                {res}px
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">2D Pattern Overlays</span>
+        </div>
+        <div className="prop-grid-2">
+          <button
+            className={`toggle-chip ${scene.showUVGuides ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showUVGuides: !scene.showUVGuides })}
+          >
+            Seam Outlines
+          </button>
+          <button
+            className={`toggle-chip ${scene.showMeasurements ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showMeasurements: !scene.showMeasurements })}
+          >
+            CAD cm Labels
+          </button>
+          <button
+            className={`toggle-chip ${scene.showBleedMask ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showBleedMask: !scene.showBleedMask })}
+          >
+            Bleed Mask
+          </button>
+          <button
+            className={`toggle-chip ${scene.showWireframeUV ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showWireframeUV: !scene.showWireframeUV })}
+          >
+            UV Grid Mesh
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

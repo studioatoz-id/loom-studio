@@ -1,0 +1,953 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import {
+  Activity,
+  FileUp,
+  Grid,
+  Paintbrush,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Shirt,
+  Thermometer,
+  User,
+} from 'lucide-react';
+import { buildRiggedGarment } from '../three/garmentBuilder';
+import type { BuiltRiggedGarment } from '../three/garmentBuilder';
+import { getFabricPBRSet } from '../three/fabricMaps';
+import { MOTION_PRESETS, applyProceduralPose, retargetAnimationClip } from '../three/motionLibrary';
+import type { PoseId } from '../three/motionLibrary';
+import { getHeatmapCanvas } from '../editor/compositor';
+import { CANVAS_SIZE } from '../types/studio';
+import type { ChannelView, MannequinMode, MotionPoseId, SceneSettings } from '../types/studio';
+import type { CompositeTargets } from '../editor/compositor';
+
+export type CameraPresetId = 'hero' | 'front' | 'torso' | 'back' | 'left' | 'right' | 'collar';
+
+export interface Viewport3DHandle {
+  setCameraPreset: (preset: CameraPresetId) => void;
+  captureSnapshot: (transparentBg: boolean) => string;
+  exportGLB: (filename: string) => void;
+  importMotionFile: (file: File) => Promise<void>;
+}
+
+interface Viewport3DProps {
+  scene: SceneSettings;
+  textureTargets: CompositeTargets;
+  textureVersion: number;
+  onUpdateScene: (patch: Partial<SceneSettings>) => void;
+  onPaint3DStroke: (
+    uv0: { u: number; v: number },
+    uv1: { u: number; v: number },
+    phase: 'start' | 'move' | 'end'
+  ) => void;
+  onTriggerMotionUpload: () => void;
+  onNotify: (msg: string) => void;
+}
+
+function createBackdropGradientStyle(preset: SceneSettings['backdrop']): string {
+  if (preset === 'cyclorama') {
+    return 'radial-gradient(circle at 50% 42%, #f1f2f5 0%, #d4d7de 70%, #b8bcc5 100%)';
+  }
+  if (preset === 'crimson-stage') {
+    return 'radial-gradient(circle at 50% 42%, #4a121b 0%, #260a10 60%, #120508 100%)';
+  }
+  if (preset === 'transparent') {
+    return 'repeating-conic-gradient(#242429 0% 25%, #1c1c20 0% 50%) 50% / 20px 20px';
+  }
+  if (preset === 'charcoal') {
+    return 'radial-gradient(circle at 50% 38%, #282a30 0%, #1a1b20 65%, #121316 100%)';
+  }
+  // studio-grid (inspired by dark CAD mannequin reference!)
+  return 'radial-gradient(circle at 50% 42%, #3a3e46 0%, #2a2d34 62%, #1d2026 100%)';
+}
+
+export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
+  {
+    scene,
+    textureTargets,
+    textureVersion,
+    onUpdateScene,
+    onPaint3DStroke,
+    onTriggerMotionUpload,
+    onNotify,
+  },
+  ref
+) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [hoveredPanel, setHoveredPanel] = useState<string | null>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
+
+  const threeRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    threeScene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    material: THREE.MeshPhysicalMaterial;
+    channelMaterial: THREE.MeshBasicMaterial;
+    colorTex: THREE.CanvasTexture;
+    roughTex: THREE.CanvasTexture;
+    metalTex: THREE.CanvasTexture;
+    bumpTex: THREE.CanvasTexture;
+    heatmapTex: THREE.CanvasTexture;
+    garment: BuiltRiggedGarment | null;
+    mixer: THREE.AnimationMixer | null;
+    customClip: THREE.AnimationClip | null;
+    floorGroup: THREE.Group;
+    gridHelper: THREE.GridHelper;
+    glossFloor: THREE.Mesh;
+    keyLight: THREE.DirectionalLight;
+    rimLight: THREE.DirectionalLight;
+    fillLight: THREE.DirectionalLight;
+    hemiLight: THREE.HemisphereLight;
+    animTargetPos: THREE.Vector3 | null;
+    animTargetLook: THREE.Vector3 | null;
+    sceneSettings: SceneSettings;
+    poseTime: number;
+    lastFrameMs: number;
+    isPainting: boolean;
+    lastUV: { u: number; v: number } | null;
+    raycaster: THREE.Raycaster;
+    onPaintCb: Viewport3DProps['onPaint3DStroke'];
+  } | null>(null);
+
+  useEffect(() => {
+    if (threeRef.current) {
+      threeRef.current.sceneSettings = scene;
+      threeRef.current.onPaintCb = onPaint3DStroke;
+    }
+  }, [scene, onPaint3DStroke]);
+
+  // Properly framed cameras for BOTH full 1.78m mannequin AND close-up torso/collar views!
+  const applyCameraPreset = (preset: CameraPresetId, instant = false) => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const isGhost = ctx.sceneSettings.mannequinMode === 'ghost';
+
+    const map: Record<CameraPresetId, { pos: [number, number, number]; look: [number, number, number] }> = {
+      hero: isGhost
+        ? { pos: [0.68, 1.24, 1.72], look: [0, 1.15, 0] }
+        : { pos: [1.38, 1.22, 3.92], look: [0, 0.88, 0] },
+      front: isGhost
+        ? { pos: [0, 1.16, 1.85], look: [0, 1.15, 0] }
+        : { pos: [0, 1.02, 4.18], look: [0, 0.88, 0] },
+      torso: { pos: [0.22, 1.2, 1.62], look: [0, 1.14, 0] },
+      back: isGhost
+        ? { pos: [0, 1.16, -1.85], look: [0, 1.15, 0] }
+        : { pos: [0, 1.02, -4.18], look: [0, 0.88, 0] },
+      left: { pos: [4.05, 1.02, 0], look: [0, 0.88, 0] },
+      right: { pos: [-4.05, 1.02, 0], look: [0, 0.88, 0] },
+      collar: { pos: [0.18, 1.54, 0.84], look: [0, 1.38, 0] },
+    };
+
+    const target = map[preset];
+    if (instant) {
+      ctx.camera.position.set(...target.pos);
+      ctx.controls.target.set(...target.look);
+      ctx.controls.update();
+      ctx.animTargetPos = null;
+      ctx.animTargetLook = null;
+    } else {
+      ctx.animTargetPos = new THREE.Vector3(...target.pos);
+      ctx.animTargetLook = new THREE.Vector3(...target.look);
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    setCameraPreset: (preset) => applyCameraPreset(preset, false),
+    captureSnapshot: (transparentBg: boolean) => {
+      const ctx = threeRef.current;
+      if (!ctx) return '';
+      const prevAlpha = ctx.renderer.getClearAlpha();
+      const prevBg = ctx.threeScene.background;
+      const prevFloor = ctx.floorGroup.visible;
+      if (transparentBg) {
+        ctx.threeScene.background = null;
+        ctx.renderer.setClearAlpha(0);
+        ctx.floorGroup.visible = false;
+      } else {
+        const bgHex =
+          scene.backdrop === 'cyclorama'
+            ? 0xdde0e6
+            : scene.backdrop === 'crimson-stage'
+            ? 0x260a10
+            : 0x262930;
+        ctx.threeScene.background = new THREE.Color(bgHex);
+        ctx.renderer.setClearAlpha(1);
+      }
+      ctx.renderer.render(ctx.threeScene, ctx.camera);
+      const url = ctx.renderer.domElement.toDataURL('image/png');
+      ctx.threeScene.background = prevBg;
+      ctx.renderer.setClearAlpha(prevAlpha);
+      ctx.floorGroup.visible = prevFloor;
+      ctx.renderer.render(ctx.threeScene, ctx.camera);
+      return url;
+    },
+    exportGLB: (filename: string) => {
+      const ctx = threeRef.current;
+      if (!ctx || !ctx.garment) return;
+      const exporter = new GLTFExporter();
+      exporter.parse(
+        ctx.garment.root,
+        (result) => {
+          const blob = new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        },
+        (err) => console.error('GLB export failed:', err),
+        { binary: true }
+      );
+    },
+    importMotionFile: async (file: File) => {
+      const ctx = threeRef.current;
+      if (!ctx || !ctx.garment) return;
+      const url = URL.createObjectURL(file);
+      try {
+        let rawClip: THREE.AnimationClip | null = null;
+        if (file.name.toLowerCase().endsWith('.fbx')) {
+          const loader = new FBXLoader();
+          const obj = await loader.loadAsync(url);
+          if (obj.animations && obj.animations.length > 0) rawClip = obj.animations[0];
+        } else {
+          const loader = new GLTFLoader();
+          const gltf = await loader.loadAsync(url);
+          if (gltf.animations && gltf.animations.length > 0) rawClip = gltf.animations[0];
+        }
+        if (!rawClip) {
+          onNotify('No animation clip found inside file');
+          return;
+        }
+        const retargeted = retargetAnimationClip(rawClip, ctx.garment.bones);
+        if (retargeted.tracks.length === 0) {
+          onNotify('Could not match Mixamo/humanoid bone names in clip');
+          return;
+        }
+        ctx.customClip = retargeted;
+        ctx.mixer?.stopAllAction();
+        ctx.mixer = new THREE.AnimationMixer(ctx.garment.root);
+        ctx.mixer.clipAction(retargeted).play();
+        onUpdateScene({
+          pose: 'custom',
+          motionPlaying: true,
+          customMotionName: file.name.replace(/\.[^.]+$/, ''),
+        });
+        onNotify(`Loaded motion: ${file.name} (${retargeted.tracks.length} tracks)`);
+      } catch (e) {
+        console.error(e);
+        onNotify('Failed to load FBX/GLB motion file');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    },
+  }));
+
+  // Initialize Three.js Studio Engine
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      });
+    } catch (e) {
+      setWebglError('WebGL could not be initialized in this browser context.');
+      console.error(e);
+      return;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.96; // Rich deep colors without highlight washout!
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const threeScene = new THREE.Scene();
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    threeScene.environment = envRT.texture;
+    threeScene.environmentIntensity = 0.28; // Balanced so dark navy/crimson stay saturated!
+
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.05, 60);
+    camera.position.set(1.38, 1.22, 3.92);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.minDistance = 0.45;
+    controls.maxDistance = 6.5;
+    controls.target.set(0, 0.88, 0);
+    controls.maxPolarAngle = Math.PI * 0.52;
+    controls.minPolarAngle = Math.PI * 0.08;
+
+    // Calibrated Studio Lighting Rig (prevents washed-out navy/red!)
+    const hemiLight = new THREE.HemisphereLight(0xeff4ff, 0x24262e, 0.42);
+    threeScene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.48);
+    keyLight.position.set(2.4, 3.6, 2.8);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 12;
+    const d = 1.6;
+    keyLight.shadow.camera.left = -d;
+    keyLight.shadow.camera.right = d;
+    keyLight.shadow.camera.top = 2.2;
+    keyLight.shadow.camera.bottom = -0.4;
+    keyLight.shadow.bias = -0.0005;
+    threeScene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xcdddf5, 0.48);
+    fillLight.position.set(-2.6, 1.8, 1.8);
+    threeScene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.95);
+    rimLight.position.set(-1.2, 2.5, -2.6);
+    threeScene.add(rimLight);
+
+    // Subtle CAD studio perspective floor grid + shadow receiver + optional glossy stage floor!
+    const floorGroup = new THREE.Group();
+    const gridHelper = new THREE.GridHelper(10, 28, 0x5c6270, 0x3b3f4a);
+    gridHelper.position.y = 0.001;
+    if (Array.isArray(gridHelper.material)) {
+      gridHelper.material.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.45;
+      });
+    } else {
+      gridHelper.material.transparent = true;
+      gridHelper.material.opacity = 0.45;
+    }
+    floorGroup.add(gridHelper);
+
+    const shadowReceiver = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.ShadowMaterial({ opacity: 0.34 })
+    );
+    shadowReceiver.rotation.x = -Math.PI / 2;
+    shadowReceiver.receiveShadow = true;
+    floorGroup.add(shadowReceiver);
+
+    // Reflective subtle stage disc (for crimson-stage / soccer showcase)
+    const glossFloor = new THREE.Mesh(
+      new THREE.CircleGeometry(3.6, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b0c14,
+        roughness: 0.16,
+        metalness: 0.38,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    glossFloor.rotation.x = -Math.PI / 2;
+    glossFloor.position.y = -0.002;
+    glossFloor.receiveShadow = true;
+    glossFloor.visible = false;
+    floorGroup.add(glossFloor);
+
+    threeScene.add(floorGroup);
+
+    // Live CanvasTextures
+    const colorTex = new THREE.CanvasTexture(textureTargets.color);
+    colorTex.colorSpace = THREE.SRGBColorSpace;
+    colorTex.anisotropy = 8;
+
+    const roughTex = new THREE.CanvasTexture(textureTargets.roughness);
+    roughTex.anisotropy = 4;
+    const metalTex = new THREE.CanvasTexture(textureTargets.metallic);
+    metalTex.anisotropy = 4;
+    const bumpTex = new THREE.CanvasTexture(textureTargets.bump);
+    bumpTex.anisotropy = 4;
+
+    const heatmapTex = new THREE.CanvasTexture(getHeatmapCanvas(512));
+    heatmapTex.colorSpace = THREE.SRGBColorSpace;
+
+    const fabricSet = getFabricPBRSet(scene.fabric);
+    const material = new THREE.MeshPhysicalMaterial({
+      map: colorTex,
+      normalMap: fabricSet.normalMap,
+      normalScale: new THREE.Vector2(scene.fabricStrength * 0.34, scene.fabricStrength * 0.34),
+      roughnessMap: roughTex,
+      roughness: 1.0,
+      metalnessMap: metalTex,
+      metalness: 1.0,
+      bumpMap: bumpTex,
+      bumpScale: 0.0038,
+      // Restrained sheen tinted gently so dark colors NEVER wash out to white!
+      sheen: fabricSet.sheen * 0.35,
+      sheenRoughness: fabricSet.sheenRoughness,
+      sheenColor: new THREE.Color(scene.baseColor).lerp(new THREE.Color('#808080'), 0.25),
+      side: THREE.FrontSide,
+    });
+
+    const channelMaterial = new THREE.MeshBasicMaterial({ map: colorTex });
+
+    const state = {
+      renderer,
+      threeScene,
+      camera,
+      controls,
+      material,
+      channelMaterial,
+      colorTex,
+      roughTex,
+      metalTex,
+      bumpTex,
+      heatmapTex,
+      garment: null as BuiltRiggedGarment | null,
+      mixer: null as THREE.AnimationMixer | null,
+      customClip: null as THREE.AnimationClip | null,
+      floorGroup,
+      gridHelper,
+      glossFloor,
+      keyLight,
+      rimLight,
+      fillLight,
+      hemiLight,
+      animTargetPos: null as THREE.Vector3 | null,
+      animTargetLook: null as THREE.Vector3 | null,
+      sceneSettings: scene,
+      poseTime: 0.4,
+      lastFrameMs: performance.now(),
+      isPainting: false,
+      lastUV: null as { u: number; v: number } | null,
+      raycaster: new THREE.Raycaster(),
+      onPaintCb: onPaint3DStroke,
+    };
+    threeRef.current = state;
+
+    const updateSize = () => {
+      const w = Math.max(10, container.clientWidth);
+      const h = Math.max(10, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(container);
+
+    // Direct 3D Raycast Brush Painting (works on posed SkinnedMesh jersey too!)
+    const getHit = (e: PointerEvent) => {
+      if (!state.garment) return null;
+      const rect = canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      state.raycaster.setFromCamera(ndc, camera);
+      const hits = state.raycaster.intersectObjects(state.garment.paintableMeshes, false);
+      return hits.length > 0 ? hits[0] : null;
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || !state.sceneSettings.paintOn3D) return;
+      const hit = getHit(e);
+      if (hit && hit.uv) {
+        controls.enabled = false;
+        state.isPainting = true;
+        const uv = { u: hit.uv.x, v: hit.uv.y };
+        state.lastUV = uv;
+        state.onPaintCb(uv, uv, 'start');
+        canvas.setPointerCapture(e.pointerId);
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const hit = getHit(e);
+      if (state.isPainting && hit && hit.uv) {
+        const uv = { u: hit.uv.x, v: hit.uv.y };
+        const prev = state.lastUV || uv;
+        if (Math.hypot(uv.u - prev.u, uv.v - prev.v) < 0.14) {
+          state.onPaintCb(prev, uv, 'move');
+        }
+        state.lastUV = uv;
+        return;
+      }
+      if (hit) setHoveredPanel(String(hit.object.userData.panel || hit.object.name || ''));
+      else setHoveredPanel(null);
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (state.isPainting) {
+        state.isPainting = false;
+        const last = state.lastUV || { u: 0.5, v: 0.5 };
+        state.onPaintCb(last, last, 'end');
+        state.lastUV = null;
+        controls.enabled = true;
+        try {
+          canvas.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    canvas.addEventListener('pointerdown', handlePointerDown);
+    canvas.addEventListener('pointermove', handlePointerMove);
+    canvas.addEventListener('pointerup', handlePointerUp);
+    canvas.addEventListener('pointerleave', () => setHoveredPanel(null));
+
+    let rafId = 0;
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - state.lastFrameMs) / 1000);
+      state.lastFrameMs = now;
+
+      const s = state.sceneSettings;
+      if (state.garment) {
+        if (s.pose === 'custom' && state.mixer) {
+          if (s.motionPlaying) state.mixer.update(dt * s.motionSpeed);
+        } else {
+          if (s.motionPlaying) state.poseTime += dt * s.motionSpeed;
+          applyProceduralPose(state.garment.bones, (s.pose === 'custom' ? 'idle' : s.pose) as PoseId, state.poseTime);
+        }
+
+        if (s.turntable && !state.animTargetPos) {
+          state.garment.root.rotation.y += dt * 0.48;
+        }
+      }
+
+      if (state.animTargetPos && state.animTargetLook) {
+        camera.position.lerp(state.animTargetPos, 0.14);
+        controls.target.lerp(state.animTargetLook, 0.14);
+        if (camera.position.distanceTo(state.animTargetPos) < 0.008) {
+          state.animTargetPos = null;
+          state.animTargetLook = null;
+        }
+      }
+      controls.update();
+      renderer.render(threeScene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerup', handlePointerUp);
+      controls.dispose();
+      state.garment?.dispose();
+      material.dispose();
+      channelMaterial.dispose();
+      colorTex.dispose();
+      roughTex.dispose();
+      metalTex.dispose();
+      bumpTex.dispose();
+      heatmapTex.dispose();
+      envRT.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+      threeRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Rebuild articulated mannequin & garment when silhouette/collar changes
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const prevRotY = ctx.garment?.root.rotation.y ?? 0;
+    if (ctx.garment) {
+      ctx.threeScene.remove(ctx.garment.root);
+      ctx.garment.dispose();
+    }
+    const built = buildRiggedGarment(scene.garment, scene.collar, ctx.material, scene.baseColor);
+    built.root.rotation.y = prevRotY;
+    built.setMannequinMode(scene.mannequinMode);
+    built.setFullKit(scene.mannequinMode !== 'ghost' && scene.showFullKit, scene.shortsColor, scene.socksColor);
+    applyProceduralPose(built.bones, (scene.pose === 'custom' ? 'hero' : scene.pose) as PoseId, ctx.poseTime);
+    ctx.garment = built;
+    ctx.threeScene.add(built.root);
+
+    if (ctx.customClip && scene.pose === 'custom') {
+      ctx.mixer = new THREE.AnimationMixer(built.root);
+      ctx.mixer.clipAction(ctx.customClip).play();
+    }
+  }, [scene.garment, scene.collar]);
+
+  // Sync mannequin mode & full kit shorts/socks
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx?.garment) return;
+    ctx.garment.setMannequinMode(scene.mannequinMode);
+    ctx.garment.setFullKit(scene.mannequinMode !== 'ghost' && scene.showFullKit, scene.shortsColor, scene.socksColor);
+  }, [scene.mannequinMode, scene.showFullKit, scene.shortsColor, scene.socksColor]);
+
+  // Sync floor grid & crimson stage reflective floor
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    ctx.gridHelper.visible = scene.showFloorGrid && scene.backdrop !== 'transparent';
+    ctx.glossFloor.visible = scene.backdrop === 'crimson-stage';
+    if (scene.backdrop === 'cyclorama') {
+      if (!Array.isArray(ctx.gridHelper.material)) ctx.gridHelper.material.opacity = 0.25;
+    } else {
+      if (!Array.isArray(ctx.gridHelper.material)) ctx.gridHelper.material.opacity = 0.45;
+    }
+  }, [scene.showFloorGrid, scene.backdrop]);
+
+  // Update interior color + sheen tint when baseColor changes
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    if (ctx.garment) {
+      ctx.garment.interiorMaterial.color.set(scene.baseColor).multiplyScalar(0.32);
+    }
+    ctx.material.sheenColor.set(scene.baseColor).lerp(new THREE.Color('#7a7a82'), 0.22);
+  }, [scene.baseColor]);
+
+  // Update fabric weave strength & sheen
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const set = getFabricPBRSet(scene.fabric);
+    ctx.material.normalMap = set.normalMap;
+    const s = scene.fabricStrength * 0.34;
+    ctx.material.normalScale.set(s, s);
+    ctx.material.sheen = set.sheen * 0.35;
+    ctx.material.sheenRoughness = set.sheenRoughness;
+    ctx.material.needsUpdate = true;
+  }, [scene.fabric, scene.fabricStrength]);
+
+  // Update lighting rigs
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    if (scene.lighting === 'dramatic') {
+      ctx.hemiLight.intensity = 0.24;
+      ctx.keyLight.intensity = 2.05;
+      ctx.keyLight.position.set(2.8, 2.8, 1.8);
+      ctx.fillLight.intensity = 0.22;
+      ctx.rimLight.intensity = 1.7;
+      ctx.threeScene.environmentIntensity = 0.2;
+    } else if (scene.lighting === 'daylight') {
+      ctx.hemiLight.intensity = 0.65;
+      ctx.keyLight.intensity = 1.35;
+      ctx.keyLight.position.set(1.5, 4.0, 2.8);
+      ctx.fillLight.intensity = 0.72;
+      ctx.rimLight.intensity = 0.6;
+      ctx.threeScene.environmentIntensity = 0.38;
+    } else {
+      ctx.hemiLight.intensity = 0.42;
+      ctx.keyLight.intensity = 1.48;
+      ctx.keyLight.position.set(2.4, 3.6, 2.8);
+      ctx.fillLight.intensity = 0.48;
+      ctx.rimLight.intensity = 0.95;
+      ctx.threeScene.environmentIntensity = 0.28;
+    }
+  }, [scene.lighting]);
+
+  // Switch Substance-style PBR & Stretch Heatmap Channel View
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx?.garment) return;
+    const mat = scene.channelView === 'material' ? ctx.material : ctx.channelMaterial;
+    if (scene.channelView === 'color') ctx.channelMaterial.map = ctx.colorTex;
+    else if (scene.channelView === 'roughness') ctx.channelMaterial.map = ctx.roughTex;
+    else if (scene.channelView === 'metallic') ctx.channelMaterial.map = ctx.metalTex;
+    else if (scene.channelView === 'bump') ctx.channelMaterial.map = ctx.bumpTex;
+    else if (scene.channelView === 'heatmap') ctx.channelMaterial.map = ctx.heatmapTex;
+    ctx.channelMaterial.needsUpdate = true;
+    for (const m of ctx.garment.paintableMeshes) {
+      m.material = mat;
+    }
+  }, [scene.channelView, scene.garment, scene.collar]);
+
+  // Upload composited CanvasTextures to GPU
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    ctx.colorTex.image = textureTargets.color;
+    ctx.roughTex.image = textureTargets.roughness;
+    ctx.metalTex.image = textureTargets.metallic;
+    ctx.bumpTex.image = textureTargets.bump;
+    ctx.colorTex.needsUpdate = true;
+    ctx.roughTex.needsUpdate = true;
+    ctx.metalTex.needsUpdate = true;
+    ctx.bumpTex.needsUpdate = true;
+  }, [textureTargets, textureVersion]);
+
+  const channelOptions: Array<{ id: ChannelView; label: string }> = [
+    { id: 'material', label: 'PBR' },
+    { id: 'color', label: 'Color' },
+    { id: 'roughness', label: 'Rough' },
+    { id: 'metallic', label: 'Metal' },
+    { id: 'bump', label: 'Height' },
+    { id: 'heatmap', label: 'Stretch' },
+  ];
+
+  const panelLabels: Record<string, string> = {
+    front: 'Front Panel',
+    back: 'Back Panel',
+    leftSleeve: 'Left Sleeve',
+    rightSleeve: 'Right Sleeve',
+    leftCuff: 'Left Cuff',
+    rightCuff: 'Right Cuff',
+    collar: 'Collar Rib',
+    shoulders: 'Shoulder Seam',
+    hem: 'Bottom Hem',
+  };
+
+  const cycleMannequin = () => {
+    const order: MannequinMode[] = ['matte-white', 'graphite', 'ghost'];
+    const next = order[(order.indexOf(scene.mannequinMode) + 1) % order.length];
+    onUpdateScene({ mannequinMode: next });
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="viewport-pane"
+      style={{
+        background: createBackdropGradientStyle(scene.backdrop),
+        cursor: scene.paintOn3D ? 'crosshair' : 'grab',
+      }}
+    >
+      <canvas ref={canvasRef} className="viewport-canvas" />
+
+      {webglError && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: 'var(--text-secondary)',
+            fontSize: 12,
+          }}
+        >
+          {webglError}
+        </div>
+      )}
+
+      {/* Top HUD: Pose selector + PBR/Heatmap channel switcher */}
+      <div className="viewport-hud-top">
+        <div className="hud-pill">
+          <button
+            id="btn-motion-play"
+            className={`hud-btn ${scene.motionPlaying ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ motionPlaying: !scene.motionPlaying })}
+            title={scene.motionPlaying ? 'Pause motion animation' : 'Play motion animation'}
+          >
+            {scene.motionPlaying ? <Pause size={11} /> : <Play size={11} />}
+          </button>
+          <select
+            id="select-pose"
+            value={scene.pose}
+            onChange={(e) => {
+              const p = e.target.value as MotionPoseId;
+              const preset = MOTION_PRESETS.find((m) => m.id === p);
+              onUpdateScene({
+                pose: p,
+                motionPlaying: preset ? preset.defaultPlaying : true,
+              });
+            }}
+            style={{
+              height: 22,
+              fontSize: 10.5,
+              padding: '0 6px',
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--text-primary)',
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+            aria-label="Mannequin pose or animation"
+          >
+            {MOTION_PRESETS.map((m) => (
+              <option key={m.id} value={m.id} style={{ background: '#1e1e22' }}>
+                {m.label}
+              </option>
+            ))}
+            {scene.customMotionName && (
+              <option value="custom" style={{ background: '#1e1e22' }}>
+                ★ {scene.customMotionName}
+              </option>
+            )}
+          </select>
+        </div>
+
+        <div className="hud-pill">
+          {channelOptions.map((c) => (
+            <button
+              key={c.id}
+              id={`btn-channel-${c.id}`}
+              className={`hud-btn ${scene.channelView === c.id ? (c.id === 'heatmap' ? 'amber' : 'active') : ''}`}
+              onClick={() => onUpdateScene({ channelView: c.id })}
+              title={`Preview ${c.label} channel`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Right Floating Vertical Studio Toolbar (inspired by Clo3D/CAD mannequin reference!) */}
+      <div
+        style={{
+          position: 'absolute',
+          right: 10,
+          top: '50%',
+          transform: 'translateY(-50%)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 3,
+          background: 'rgba(20, 21, 26, 0.84)',
+          backdropFilter: 'blur(10px)',
+          border: '1px solid rgba(255,255,255,0.1)',
+          borderRadius: 10,
+          padding: 4,
+          boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+          zIndex: 12,
+        }}
+      >
+        <button
+          id="rail-btn-play"
+          className={`hud-btn ${scene.motionPlaying ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() => onUpdateScene({ motionPlaying: !scene.motionPlaying })}
+          title={scene.motionPlaying ? 'Pause pose animation' : 'Play pose animation'}
+        >
+          {scene.motionPlaying ? <Pause size={13} /> : <Play size={13} />}
+        </button>
+        <button
+          id="rail-btn-mannequin"
+          className={`hud-btn ${scene.mannequinMode !== 'ghost' ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={cycleMannequin}
+          title={`Mannequin: ${scene.mannequinMode} (click to cycle White / Graphite / Ghost)`}
+        >
+          <User size={13} />
+        </button>
+        <button
+          id="rail-btn-kit"
+          className={`hud-btn ${scene.showFullKit ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() => onUpdateScene({ showFullKit: !scene.showFullKit })}
+          title="Toggle Full Soccer Kit (Shorts + Socks)"
+        >
+          <Shirt size={13} />
+        </button>
+        <button
+          id="rail-btn-run"
+          className={`hud-btn ${scene.pose === 'run' || scene.pose === 'sprint' ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() =>
+            onUpdateScene({
+              pose: scene.pose === 'run' ? 'sprint' : scene.pose === 'sprint' ? 'hero' : 'run',
+              motionPlaying: scene.pose !== 'sprint',
+            })
+          }
+          title="Cycle Pose: Run / Sprint / Hero"
+        >
+          <Activity size={13} />
+        </button>
+        <button
+          id="rail-btn-heatmap"
+          className={`hud-btn ${scene.channelView === 'heatmap' ? 'amber' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() =>
+            onUpdateScene({ channelView: scene.channelView === 'heatmap' ? 'material' : 'heatmap' })
+          }
+          title="Toggle Fabric Stretch / Fit Heatmap"
+        >
+          <Thermometer size={13} />
+        </button>
+        <button
+          id="rail-btn-grid"
+          className={`hud-btn ${scene.showFloorGrid ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() => onUpdateScene({ showFloorGrid: !scene.showFloorGrid })}
+          title="Toggle studio floor perspective grid"
+        >
+          <Grid size={13} />
+        </button>
+        <div style={{ height: 1, background: 'rgba(255,255,255,0.1)', margin: '2px 4px' }} />
+        <button
+          id="rail-btn-paint3d"
+          className={`hud-btn ${scene.paintOn3D ? 'amber' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() => onUpdateScene({ paintOn3D: !scene.paintOn3D })}
+          title="Paint brush directly on 3D garment"
+        >
+          <Paintbrush size={13} />
+        </button>
+        <button
+          id="rail-btn-turntable"
+          className={`hud-btn ${scene.turntable ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() => onUpdateScene({ turntable: !scene.turntable })}
+          title="Toggle slow turntable spin"
+        >
+          <RotateCw size={13} />
+        </button>
+        <button
+          id="rail-btn-import-motion"
+          className="hud-btn"
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={onTriggerMotionUpload}
+          title="Import Mixamo / MotionBricks animation (.fbx or .glb)"
+        >
+          <FileUp size={13} />
+        </button>
+      </div>
+
+      {/* Bottom HUD: Camera views + synced resolution readout */}
+      <div className="viewport-hud-bottom">
+        <div className="hud-pill">
+          {(['hero', 'front', 'torso', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
+            <button
+              key={preset}
+              id={`btn-cam-${preset}`}
+              className="hud-btn"
+              onClick={() => applyCameraPreset(preset)}
+            >
+              {preset === 'hero' ? '3/4' : preset.charAt(0).toUpperCase() + preset.slice(1)}
+            </button>
+          ))}
+          <button
+            className="hud-btn"
+            onClick={() => {
+              if (threeRef.current?.garment) threeRef.current.garment.root.rotation.y = 0;
+              applyCameraPreset('hero');
+            }}
+            title="Reset camera"
+          >
+            <RotateCcw size={11} />
+          </button>
+        </div>
+
+        <div className="hud-pill">
+          <span className="hud-label" style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5 }}>
+            {hoveredPanel ? panelLabels[hoveredPanel] || hoveredPanel : `${scene.textureQuality}px UV`}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+void CANVAS_SIZE;
