@@ -32,7 +32,7 @@ export interface MannequinBones {
   byName: Record<string, THREE.Bone>;
 }
 
-export const GARMENT_CENTER_Y = 1.155; // world height center of torso garment (hem ~0.80, shoulder ~1.50)
+export const GARMENT_CENTER_Y = 1.185; // world height center of torso garment (hem ~0.835, shoulder ~1.535)
 
 /** Limb arm rest droop in radians from horizontal matching short-sleeve/athletic rest pose. */
 export const ARM_REST_DROOP_RAD = (54 * Math.PI) / 180;
@@ -66,13 +66,13 @@ export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
   const foreDx = Math.cos(droop + 0.08) * foreLen;
   const foreDy = -Math.sin(droop + 0.08) * foreLen;
 
-  const leftShoulder = mk('mixamorigLeftShoulder', 0.055, 0.068, -0.004, spine2);
-  const leftArm = mk('mixamorigLeftArm', 0.135, -0.025, 0, leftShoulder); // world x≈0.19, y≈1.373
+  const leftShoulder = mk('mixamorigLeftShoulder', 0.055, 0.068, -0.012, spine2);
+  const leftArm = mk('mixamorigLeftArm', 0.125, -0.008, -0.010, leftShoulder); // world x≈0.180, y≈1.390, z≈-0.022
   const leftForeArm = mk('mixamorigLeftForeArm', upperDx, upperDy, 0.012, leftArm);
   const leftHand = mk('mixamorigLeftHand', foreDx, foreDy, 0.024, leftForeArm);
 
-  const rightShoulder = mk('mixamorigRightShoulder', -0.055, 0.068, -0.004, spine2);
-  const rightArm = mk('mixamorigRightArm', -0.135, -0.025, 0, rightShoulder); // world x≈-0.19, y≈1.373
+  const rightShoulder = mk('mixamorigRightShoulder', -0.055, 0.068, -0.012, spine2);
+  const rightArm = mk('mixamorigRightArm', -0.125, -0.008, -0.010, rightShoulder); // world x≈-0.180, y≈1.390, z≈-0.022
   const rightForeArm = mk('mixamorigRightForeArm', -upperDx, upperDy, 0.012, rightArm);
   const rightHand = mk('mixamorigRightHand', -foreDx, foreDy, 0.024, rightForeArm);
 
@@ -180,10 +180,10 @@ function buildLimbTube(
   rz1: number,
   bulge = 0,
   bulgePos = 0.35,
-  capEnds = true
+  capEnds = true,
+  segLen = 14,
+  segRad = 22
 ): THREE.BufferGeometry {
-  const segLen = 14;
-  const segRad = 22;
   const axis = new THREE.Vector3().subVectors(p1, p0);
   const dir = axis.clone().normalize();
   const ref = Math.abs(dir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
@@ -547,24 +547,35 @@ export function buildFullKitExtras(
     return b.getWorldPosition(new THREE.Vector3());
   };
 
-  // Athletic soccer shorts: tucked neatly below jersey hem so zero front/back clipping!
+  // Athletic soccer shorts: higher-res contoured waistband & thigh tubes with C2 smoothstep blending
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
   const shortParts: THREE.BufferGeometry[] = [];
-  const band = new THREE.CylinderGeometry(0.132, 0.148, 0.11, 28, 3);
-  band.scale(1.0, 1, 0.48);
-  band.translate(0, 0.785, 0);
-  shortParts.push(makeWeightedPart(band, bones, () => [[0, 1]]));
+  const band = new THREE.CylinderGeometry(0.145, 0.162, 0.085, 36, 4);
+  band.scale(1.0, 1.0, 0.66); // rz ≈ 0.096 top flaring smoothly to 0.107 bottom
+  band.translate(0, 0.80, 0.002);
+  shortParts.push(
+    makeWeightedPart(band, bones, (x, y) => {
+      const k = smoothstep(0.82, 0.755, y);
+      const legIdx = x >= 0 ? idx(bones.leftUpLeg) : idx(bones.rightUpLeg);
+      const sideShare = smoothstep(0.015, 0.075, Math.abs(x)) * 0.35 * k;
+      return [[0, 1 - sideShare], [legIdx, sideShare]];
+    })
+  );
 
   for (const side of [1, -1] as const) {
     const upBone = side > 0 ? bones.leftUpLeg : bones.rightUpLeg;
     const pHip = getWorld(upBone);
-    const pStart = pHip.clone().add(new THREE.Vector3(0, -0.065, 0));
+    const pStart = pHip.clone().add(new THREE.Vector3(0, -0.055, 0));
     const pEnd = pHip.clone().add(new THREE.Vector3(0, -0.32, 0));
-    const legTube = buildLimbTube(pStart, pEnd, 0.092, 0.09, 0.088, 0.088, 0.004, 0.5, false);
+    const legTube = buildLimbTube(pStart, pEnd, 0.096, 0.098, 0.088, 0.090, 0.006, 0.45, false, 20, 32);
     const upIdx = idx(upBone);
     shortParts.push(
       makeWeightedPart(legTube, bones, (_x, y) => {
-        const k = Math.max(0, Math.min(1, (pStart.y - y) / 0.09));
-        return [[0, (1 - k) * 0.25], [upIdx, 0.75 + k * 0.25]];
+        const k = smoothstep(pStart.y, pStart.y - 0.11, y);
+        return [[0, (1 - k) * 0.38], [upIdx, 0.62 + k * 0.38]];
       })
     );
   }
@@ -573,21 +584,22 @@ export function buildFullKitExtras(
   shortsMesh.castShadow = true;
   shortsMesh.receiveShadow = true;
 
-  // Knee-high soccer socks
+  // Knee-high soccer socks (smoother cylindrical contour)
   const sockParts: THREE.BufferGeometry[] = [];
   for (const side of [1, -1] as const) {
     const legBone = side > 0 ? bones.leftLeg : bones.rightLeg;
     const footBone = side > 0 ? bones.leftFoot : bones.rightFoot;
     const pKnee = getWorld(legBone);
     const pAnkle = getWorld(footBone);
-    const top = pKnee.clone().add(new THREE.Vector3(0, -0.04, 0));
-    const tube = buildLimbTube(top, pAnkle, 0.058, 0.059, 0.039, 0.041, 0.01, 0.28, false);
+    const top = pKnee.clone().add(new THREE.Vector3(0, -0.035, 0));
+    const tube = buildLimbTube(top, pAnkle, 0.060, 0.061, 0.041, 0.043, 0.011, 0.28, false, 20, 28);
     const legIdx = idx(legBone);
     const footIdx = idx(footBone);
     sockParts.push(
       makeWeightedPart(tube, bones, (_x, y) => {
         const t = Math.max(0, Math.min(1, (top.y - y) / Math.max(0.01, top.y - pAnkle.y)));
-        return t > 0.85 ? [[legIdx, 0.55], [footIdx, 0.45]] : [[legIdx, 1]];
+        const kFoot = smoothstep(0.82, 0.98, t) * 0.48;
+        return [[legIdx, 1 - kFoot], [footIdx, kFoot]];
       })
     );
     sockParts.push(makeWeightedPart(buildMannequinFoot(side).scale(1.03, 1.02, 1.02), bones, () => [[footIdx, 1]]));

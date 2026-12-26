@@ -94,6 +94,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     controls: OrbitControls;
     material: THREE.MeshPhysicalMaterial;
     channelMaterial: THREE.MeshBasicMaterial;
+    weightsMaterial: THREE.MeshStandardMaterial;
     colorTex: THREE.CanvasTexture;
     roughTex: THREE.CanvasTexture;
     metalTex: THREE.CanvasTexture;
@@ -413,6 +414,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     });
 
     const channelMaterial = new THREE.MeshBasicMaterial({ map: colorTex });
+    const weightsMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.04,
+      side: THREE.FrontSide,
+    });
 
     const state = {
       renderer,
@@ -421,6 +428,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       controls,
       material,
       channelMaterial,
+      weightsMaterial,
       colorTex,
       roughTex,
       metalTex,
@@ -581,6 +589,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       state.garment?.dispose();
       material.dispose();
       channelMaterial.dispose();
+      weightsMaterial.dispose();
       colorTex.dispose();
       roughTex.dispose();
       metalTex.dispose();
@@ -703,7 +712,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx?.garment) return;
-    const mat = scene.channelView === 'material' ? ctx.material : ctx.channelMaterial;
+    const mat =
+      scene.channelView === 'material'
+        ? ctx.material
+        : scene.channelView === 'weights'
+        ? ctx.weightsMaterial
+        : ctx.channelMaterial;
     if (scene.channelView === 'color') ctx.channelMaterial.map = ctx.colorTex;
     else if (scene.channelView === 'roughness') ctx.channelMaterial.map = ctx.roughTex;
     else if (scene.channelView === 'metallic') ctx.channelMaterial.map = ctx.metalTex;
@@ -737,6 +751,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     { id: 'metallic', label: 'Metal' },
     { id: 'bump', label: 'Height' },
     { id: 'heatmap', label: 'Stretch' },
+    { id: 'weights', label: 'Weights' },
   ];
 
   const panelLabels: Record<string, string> = {

@@ -191,7 +191,7 @@ export function ScenePanel({
         </div>
 
         <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Universal NeDO-formulated iterative Implicit Euler solver (k_his=3, cubic contact, DAT projection).{' '}
+          Unified welded cloth · 20 body colliders · multi-bone weights (XPBD-NeDO + LRA, k_his=3, Coulomb contact).{' '}
           <a
             href="https://zhoujingyu.com/nedo.pdf"
             target="_blank"
