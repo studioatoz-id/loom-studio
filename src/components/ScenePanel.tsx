@@ -191,14 +191,24 @@ export function ScenePanel({
         </div>
 
         <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Unified welded cloth · 20 body colliders · multi-bone weights (XPBD-NeDO + LRA, k_his=3, Coulomb contact).{' '}
+          Watertight 2-manifold cloth · 28 bone-fitted capsules · analytic triangle-capsule contact (
+          {scene.clothSim.solver === 'nedo-webgpu' ? 'NeDO WebGPU' : 'XPBD-NeDO CPU'}).{' '}
+          <a
+            href="https://github.com/scottstts/NeDO-Web-Sim"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+          >
+            NeDO-Web-Sim <ExternalLink size={8} style={{ verticalAlign: 'middle' }} />
+          </a>{' '}
+          ·{' '}
           <a
             href="https://zhoujingyu.com/nedo.pdf"
             target="_blank"
             rel="noreferrer"
             style={{ color: 'var(--accent)', textDecoration: 'none' }}
           >
-            Paper <ExternalLink size={8} style={{ verticalAlign: 'middle' }} />
+            Paper
           </a>{' '}
           ·{' '}
           <a

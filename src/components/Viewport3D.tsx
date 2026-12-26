@@ -410,15 +410,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       sheen: fabricSet.sheen * 0.35,
       sheenRoughness: fabricSet.sheenRoughness,
       sheenColor: new THREE.Color(scene.baseColor).lerp(new THREE.Color('#808080'), 0.25),
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     });
 
-    const channelMaterial = new THREE.MeshBasicMaterial({ map: colorTex });
+    const channelMaterial = new THREE.MeshBasicMaterial({ map: colorTex, side: THREE.DoubleSide });
     const weightsMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.72,
       metalness: 0.04,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     });
 
     const state = {
@@ -657,15 +657,77 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
   }, [scene.showFloorGrid, scene.backdrop]);
 
-  // Update interior color + sheen tint when baseColor changes
+  // Update sheen tint when baseColor changes
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx) return;
-    if (ctx.garment) {
-      ctx.garment.interiorMaterial.color.set(scene.baseColor).multiplyScalar(0.32);
-    }
     ctx.material.sheenColor.set(scene.baseColor).lerp(new THREE.Color('#7a7a82'), 0.22);
   }, [scene.baseColor]);
+
+  // Activate real `nedo-web-sim` WebGPU solver when user selects it or device supports WebGPU
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx?.garment || !scene.clothSim.enabled) return;
+    if (scene.clothSim.solver === 'nedo-webgpu') {
+      void ctx.garment.clothController.tryActivateWebGPU();
+    }
+  }, [scene.clothSim.solver, scene.clothSim.enabled, scene.garment, scene.collar]);
+
+  // Expose live quantitative diagnostics & view helpers for QA inspection
+  useEffect(() => {
+    const win = window as Window & {
+      __LOOM_DIAG__?: {
+        measure: () => unknown;
+        setPose: (pose: MotionPoseId, playing?: boolean) => void;
+        setCamera: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => void;
+        stepFrames: (count: number) => void;
+        setChannel: (ch: ChannelView) => void;
+        setGarment: (g: SceneSettings['garment']) => void;
+        setMannequinModel: (m: SceneSettings['mannequinModel']) => void;
+      };
+    };
+    win.__LOOM_DIAG__ = {
+      measure: () => {
+        const ctx = threeRef.current;
+        if (!ctx?.garment) return null;
+        return {
+          pose: ctx.sceneSettings.pose,
+          mannequinLoaded: ctx.garment.mintMannequinMesh !== null,
+          ...ctx.garment.clothController.measureDiagnostics(),
+        };
+      },
+      setPose: (pose: MotionPoseId, playing = false) => {
+        onUpdateScene({ pose, motionPlaying: playing });
+      },
+      setCamera: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => {
+        const ctx = threeRef.current;
+        if (!ctx) return;
+        ctx.animTargetPos = null;
+        ctx.animTargetLook = null;
+        ctx.camera.position.set(px, py, pz);
+        ctx.controls.target.set(lx, ly, lz);
+        ctx.controls.update();
+        ctx.renderer.render(ctx.threeScene, ctx.camera);
+      },
+      stepFrames: (count: number) => {
+        const ctx = threeRef.current;
+        if (!ctx?.garment) return;
+        const s = ctx.sceneSettings;
+        for (let i = 0; i < count; i++) {
+          if (s.motionPlaying) ctx.poseTime += 1 / 60;
+          applyProceduralPose(ctx.garment.bones, (s.pose === 'custom' ? 'hero' : s.pose) as PoseId, ctx.poseTime);
+          ctx.garment.clothController.update(1 / 60, s.clothSim);
+        }
+        ctx.renderer.render(ctx.threeScene, ctx.camera);
+      },
+      setChannel: (ch: ChannelView) => onUpdateScene({ channelView: ch }),
+      setGarment: (g) => onUpdateScene({ garment: g }),
+      setMannequinModel: (m) => onUpdateScene({ mannequinModel: m }),
+    };
+    return () => {
+      delete win.__LOOM_DIAG__;
+    };
+  }, [onUpdateScene]);
 
   // Update fabric weave strength & sheen
   useEffect(() => {

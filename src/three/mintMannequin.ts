@@ -94,9 +94,8 @@ export function buildMintSkinnedMannequin(
   }
 
   // Measured Mint.gg glenohumeral shoulder joint landmarks at 1.78m height
-  const shoulderX = 0.180;
-  const shoulderY = 1.396;
-  const shoulderZ = -0.030;
+  const shoulderX = 0.182;
+  const shoulderY = 1.412;
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const count = pos.count;
@@ -105,6 +104,18 @@ export function buildMintSkinnedMannequin(
   bones.hips.updateMatrixWorld(true);
   const pLArmTarget = bones.leftArm.getWorldPosition(new THREE.Vector3());
   const pRArmTarget = bones.rightArm.getWorldPosition(new THREE.Vector3());
+  const pLElbowTarget = bones.leftForeArm.getWorldPosition(new THREE.Vector3());
+  const pRElbowTarget = bones.rightForeArm.getWorldPosition(new THREE.Vector3());
+  const pLHandTarget = bones.leftHand.getWorldPosition(new THREE.Vector3());
+  const pRHandTarget = bones.rightHand.getWorldPosition(new THREE.Vector3());
+
+  const segT = (px: number, py: number, pz: number, a: THREE.Vector3, b: THREE.Vector3): number => {
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const lenSq = abx * abx + aby * aby + abz * abz || 1e-8;
+    return ((px - a.x) * abx + (py - a.y) * aby + (pz - a.z) * abz) / lenSq;
+  };
 
   const iHips = idx(bones.hips);
   const iSpine = idx(bones.spine);
@@ -148,9 +159,10 @@ export function buildMintSkinnedMannequin(
     let armReach = 0;
     if (armWeight > 0.001) {
       const pivotX = side * shoulderX;
+      const armZPivot = -0.052 - 0.016 * smoothstep(0.18, 0.30, ax);
       const dx = x - pivotX;
       const dy = y - shoulderY;
-      const dz = z - shoulderZ;
+      const dz = z - armZPivot;
       armReach = Math.hypot(dx, dy);
 
       const angle = side > 0 ? -droop : droop;
@@ -159,10 +171,10 @@ export function buildMintSkinnedMannequin(
       const rx = dx * c - dy * s;
       const ry = dx * s + dy * c;
 
-      // Volume-preserving subtle radial easing (0.86 at deltoid -> 0.94 toward forearm/hand)
-      const radialScale = 0.86 + 0.08 * smoothstep(0.14, 0.42, armReach);
+      // Volume-preserving subtle radial easing (0.88 at deltoid -> 0.94 toward forearm/hand)
+      const radialScale = 0.88 + 0.06 * smoothstep(0.14, 0.42, armReach);
       const pTarget = side > 0 ? pLArmTarget : pRArmTarget;
-      const fx = pTarget.x + rx * 0.88;
+      const fx = pTarget.x + rx * 0.90;
       const fy = pTarget.y + ry * radialScale;
       const fz = pTarget.z + dz * radialScale;
 
@@ -178,20 +190,24 @@ export function buildMintSkinnedMannequin(
     }
     pos.setXYZ(i, x, y, z);
 
-    // 3. Full 20-bone smooth overlapping weight painting
+    // 3. Full 20-bone smooth overlapping weight painting using axial projection along arm bones
     if (armWeight > 0.05) {
       const pTarget = side > 0 ? pLArmTarget : pRArmTarget;
+      const pElbow = side > 0 ? pLElbowTarget : pRElbowTarget;
+      const pHand = side > 0 ? pLHandTarget : pRHandTarget;
       const shIdx = side > 0 ? iLSh : iRSh;
       const armIdx = side > 0 ? iLArm : iRArm;
       const foreIdx = side > 0 ? iLFore : iRFore;
       const handIdx = side > 0 ? iLHand : iRHand;
-      const distArm = Math.hypot(x - pTarget.x, y - pTarget.y);
+
+      const tUpper = segT(x, y, z, pTarget, pElbow);
+      const tFore = segT(x, y, z, pElbow, pHand);
 
       // Blend smoothly across spine2 -> clavicle/shoulder -> upperArm -> foreArm -> hand
       const torsoShare = Math.max(0, 1 - armWeight) * 0.8;
-      const wFore = smoothstep(0.22, 0.31, distArm) * (1 - smoothstep(0.46, 0.54, distArm));
-      const wHand = smoothstep(0.46, 0.54, distArm);
-      const wSh = (1 - smoothstep(0.02, 0.14, distArm)) * 0.45;
+      const wFore = smoothstep(0.80, 1.08, tUpper) * (1 - smoothstep(0.82, 1.06, tFore));
+      const wHand = smoothstep(0.82, 1.06, tFore);
+      const wSh = (1 - smoothstep(0.04, 0.30, tUpper)) * 0.45;
       const wArm = Math.max(0, 1 - wFore - wHand - wSh * 0.65);
 
       const rem = 1 - torsoShare;

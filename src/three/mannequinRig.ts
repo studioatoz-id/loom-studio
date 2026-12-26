@@ -32,7 +32,7 @@ export interface MannequinBones {
   byName: Record<string, THREE.Bone>;
 }
 
-export const GARMENT_CENTER_Y = 1.185; // world height center of torso garment (hem ~0.835, shoulder ~1.535)
+export const GARMENT_CENTER_Y = 1.160; // world height center of torso garment (hem ~0.820, shoulder ~1.500)
 
 /** Limb arm rest droop in radians from horizontal matching short-sleeve/athletic rest pose. */
 export const ARM_REST_DROOP_RAD = (54 * Math.PI) / 180;
@@ -52,7 +52,7 @@ export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
     return b;
   };
 
-  // World-space Y reference: floor = 0, hips = 0.94, chest/spine2 = 1.32, shoulder = 1.41
+  // World-space Y reference: floor = 0, hips = 0.94, chest/spine2 = 1.33, shoulder = 1.41
   const hips = mk('mixamorigHips', 0, 0.94, 0);
   const spine = mk('mixamorigSpine', 0, 0.11, 0, hips); // 1.05
   const spine1 = mk('mixamorigSpine1', 0, 0.14, 0, spine); // 1.19
@@ -66,15 +66,15 @@ export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
   const foreDx = Math.cos(droop + 0.08) * foreLen;
   const foreDy = -Math.sin(droop + 0.08) * foreLen;
 
-  const leftShoulder = mk('mixamorigLeftShoulder', 0.055, 0.068, -0.012, spine2);
-  const leftArm = mk('mixamorigLeftArm', 0.125, -0.008, -0.010, leftShoulder); // world x≈0.180, y≈1.390, z≈-0.022
-  const leftForeArm = mk('mixamorigLeftForeArm', upperDx, upperDy, 0.012, leftArm);
-  const leftHand = mk('mixamorigLeftHand', foreDx, foreDy, 0.024, leftForeArm);
+  const leftShoulder = mk('mixamorigLeftShoulder', 0.055, 0.078, -0.020, spine2); // world (0.055, 1.408, -0.020)
+  const leftArm = mk('mixamorigLeftArm', 0.127, 0.002, -0.026, leftShoulder); // world (0.182, 1.410, -0.046)
+  const leftForeArm = mk('mixamorigLeftForeArm', upperDx, upperDy, 0.006, leftArm); // world z = -0.040
+  const leftHand = mk('mixamorigLeftHand', foreDx, foreDy, 0.018, leftForeArm); // world z = -0.022
 
-  const rightShoulder = mk('mixamorigRightShoulder', -0.055, 0.068, -0.012, spine2);
-  const rightArm = mk('mixamorigRightArm', -0.125, -0.008, -0.010, rightShoulder); // world x≈-0.180, y≈1.390, z≈-0.022
-  const rightForeArm = mk('mixamorigRightForeArm', -upperDx, upperDy, 0.012, rightArm);
-  const rightHand = mk('mixamorigRightHand', -foreDx, foreDy, 0.024, rightForeArm);
+  const rightShoulder = mk('mixamorigRightShoulder', -0.055, 0.078, -0.020, spine2); // world (-0.055, 1.408, -0.020)
+  const rightArm = mk('mixamorigRightArm', -0.127, 0.002, -0.026, rightShoulder); // world (-0.182, 1.410, -0.046)
+  const rightForeArm = mk('mixamorigRightForeArm', -upperDx, upperDy, 0.006, rightArm); // world z = -0.040
+  const rightHand = mk('mixamorigRightHand', -foreDx, foreDy, 0.018, rightForeArm); // world z = -0.022
 
   const leftUpLeg = mk('mixamorigLeftUpLeg', 0.095, -0.04, 0, hips); // 0.90
   const leftLeg = mk('mixamorigLeftLeg', 0, -0.42, 0, leftUpLeg); // 0.48
