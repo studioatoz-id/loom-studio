@@ -110,7 +110,7 @@ export function TopBar({
         </select>
       </div>
 
-      <div className="topbar-group">
+      <div className="topbar-group desktop-only">
         <div className="segmented" role="group" aria-label="Viewport layout">
           <button
             id="btn-layout-3d"

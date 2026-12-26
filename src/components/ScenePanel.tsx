@@ -1,13 +1,17 @@
-import { FileUp, Pause, Play } from 'lucide-react';
+import { useState } from 'react';
+import { ExternalLink, FileUp, Pause, Play, RotateCcw, Wind } from 'lucide-react';
 import { MOTION_PRESETS } from '../three/motionLibrary';
+import { probeNeDOWebGPU } from '../three/nedoCloth';
 import { STUDIO_SWATCHES } from '../types/studio';
 import type {
   BackdropPreset,
+  ClothSimSettings,
   CollarStyle,
   FabricType,
   GarmentType,
   LightingPreset,
   MannequinMode,
+  MannequinModel,
   MotionPoseId,
   SceneSettings,
 } from '../types/studio';
@@ -16,6 +20,7 @@ interface ScenePanelProps {
   scene: SceneSettings;
   onUpdateScene: (patch: Partial<SceneSettings>) => void;
   onTriggerMotionUpload: () => void;
+  onResetCloth: () => void;
 }
 
 const GARMENTS: Array<{ id: GarmentType; label: string; desc: string }> = [
@@ -32,7 +37,32 @@ const FABRICS: Array<{ id: FabricType; label: string }> = [
   { id: 'satin-sub', label: 'Satin Sublimation' },
 ];
 
-export function ScenePanel({ scene, onUpdateScene, onTriggerMotionUpload }: ScenePanelProps) {
+export function ScenePanel({
+  scene,
+  onUpdateScene,
+  onTriggerMotionUpload,
+  onResetCloth,
+}: ScenePanelProps) {
+  const [webgpuStatus, setWebgpuStatus] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const updateCloth = (patch: Partial<ClothSimSettings>) => {
+    onUpdateScene({ clothSim: { ...scene.clothSim, ...patch } });
+  };
+
+  const handleProbeWebGPU = async () => {
+    setProbing(true);
+    try {
+      const res = await probeNeDOWebGPU();
+      setWebgpuStatus(res.reason);
+      if (res.available) {
+        updateCloth({ solver: 'nedo-webgpu' });
+      }
+    } finally {
+      setProbing(false);
+    }
+  };
+
   return (
     <div className="inspector-scroll">
       {/* Mannequin & Stock / Mixamo Motion */}
@@ -46,6 +76,38 @@ export function ScenePanel({ scene, onUpdateScene, onTriggerMotionUpload }: Scen
             {scene.motionPlaying ? <Pause size={10} /> : <Play size={10} />}
             {scene.motionPlaying ? 'Pause' : 'Play'}
           </button>
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <span className="prop-field-label">3D Figure Model</span>
+          <div className="segmented" style={{ width: '100%' }}>
+            {([
+              { id: 'mint', label: 'Mint.gg CC0' },
+              { id: 'procedural', label: 'Minimal Rig' },
+            ] as Array<{ id: MannequinModel; label: string }>).map((m) => (
+              <button
+                key={m.id}
+                id={`btn-mannequin-model-${m.id}`}
+                className={`segmented-btn ${scene.mannequinModel === m.id ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => onUpdateScene({ mannequinModel: m.id })}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginTop: 2 }}>
+            Human figure mesh via{' '}
+            <a
+              href="https://mint.gg/free-3d-human-models"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: 'var(--accent)', textDecoration: 'none' }}
+            >
+              mint.gg
+            </a>{' '}
+            (CC0 1.0)
+          </div>
         </div>
 
         <div className="segmented" style={{ width: '100%', marginBottom: 8 }}>
@@ -111,6 +173,170 @@ export function ScenePanel({ scene, onUpdateScene, onTriggerMotionUpload }: Scen
             Active clip: {scene.customMotionName}
           </div>
         )}
+      </div>
+
+      {/* NeDO Cloth Simulation */}
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Wind size={11} /> NeDO Cloth Sim
+          </span>
+          <button
+            id="btn-cloth-toggle"
+            className={`toggle-chip ${scene.clothSim.enabled ? 'active' : ''}`}
+            onClick={() => updateCloth({ enabled: !scene.clothSim.enabled })}
+          >
+            {scene.clothSim.enabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
+          Universal NeDO-formulated iterative Implicit Euler solver (k_his=3, cubic contact, DAT projection).{' '}
+          <a
+            href="https://zhoujingyu.com/nedo.pdf"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+          >
+            Paper <ExternalLink size={8} style={{ verticalAlign: 'middle' }} />
+          </a>{' '}
+          ·{' '}
+          <a
+            href="https://github.com/zhojyu/nedo"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+          >
+            GitHub
+          </a>
+        </div>
+
+        <div className="prop-grid-2" style={{ marginBottom: 8 }}>
+          <button
+            id="btn-cloth-probe-webgpu"
+            className="btn"
+            style={{ fontSize: 10, height: 24, padding: '0 6px' }}
+            onClick={handleProbeWebGPU}
+            disabled={probing}
+          >
+            {probing ? 'Checking…' : 'Probe WebGPU'}
+          </button>
+          <button
+            id="btn-cloth-reset"
+            className="btn"
+            style={{ fontSize: 10, height: 24, padding: '0 6px' }}
+            onClick={onResetCloth}
+          >
+            <RotateCcw size={10} /> Reset Drape
+          </button>
+        </div>
+
+        {webgpuStatus && (
+          <div
+            style={{
+              fontSize: 9.5,
+              color: 'var(--text-secondary)',
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 4,
+              padding: '4px 6px',
+              marginBottom: 8,
+              lineHeight: 1.35,
+            }}
+          >
+            {webgpuStatus}
+          </div>
+        )}
+
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Iterations (K)</span>
+            <span className="prop-val">{scene.clothSim.iterations}</span>
+          </div>
+          <input
+            type="range"
+            min={2}
+            max={12}
+            step={1}
+            value={scene.clothSim.iterations}
+            onChange={(e) => updateCloth({ iterations: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Stretch (tri_ke)</span>
+            <span className="prop-val">{scene.clothSim.stretchStiffness}</span>
+          </div>
+          <input
+            type="range"
+            min={5}
+            max={60}
+            step={1}
+            value={scene.clothSim.stretchStiffness}
+            onChange={(e) => updateCloth({ stretchStiffness: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Bending (edge_ke)</span>
+            <span className="prop-val">{scene.clothSim.bendStiffness.toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min={0.05}
+            max={1.0}
+            step={0.05}
+            value={scene.clothSim.bendStiffness}
+            onChange={(e) => updateCloth({ bendStiffness: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Friction (μf)</span>
+            <span className="prop-val">{scene.clothSim.friction.toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1.0}
+            step={0.05}
+            value={scene.clothSim.friction}
+            onChange={(e) => updateCloth({ friction: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Wind Breeze</span>
+            <span className="prop-val">{scene.clothSim.wind.toFixed(1)} m/s</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={12}
+            step={0.2}
+            value={scene.clothSim.wind}
+            onChange={(e) => updateCloth({ wind: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="prop-field">
+          <div className="prop-field-label">
+            <span>Gravity</span>
+            <span className="prop-val">{scene.clothSim.gravity.toFixed(2)} m/s²</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={16}
+            step={0.25}
+            value={scene.clothSim.gravity}
+            onChange={(e) => updateCloth({ gravity: Number(e.target.value) })}
+          />
+        </div>
       </div>
 
       {/* Full Soccer Kit (Shorts + Socks) */}

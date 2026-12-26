@@ -16,6 +16,9 @@ import {
   skinGarmentGeometry,
 } from './mannequinRig';
 import type { MannequinBones } from './mannequinRig';
+import { loadMintMannequinAsset, buildMintSkinnedMannequin } from './mintMannequin';
+import { NeDOClothController } from './nedoCloth';
+import type { MannequinModel } from '../types/studio';
 
 /** Convert canonical 2048px UV coords (top-left origin) to Three.js UV (bottom-left origin). */
 function toUV(px: number, py: number): [number, number] {
@@ -512,7 +515,9 @@ export interface BuiltRiggedGarment {
   bones: MannequinBones;
   skeleton: THREE.Skeleton;
   paintableMeshes: THREE.SkinnedMesh[];
+  clothController: NeDOClothController;
   mannequinMesh: THREE.SkinnedMesh;
+  mintMannequinMesh: THREE.SkinnedMesh | null;
   mannequinMaterial: THREE.MeshStandardMaterial;
   shortsMesh: THREE.SkinnedMesh;
   socksMesh: THREE.SkinnedMesh;
@@ -520,13 +525,14 @@ export interface BuiltRiggedGarment {
   socksMaterial: THREE.MeshStandardMaterial;
   interiorMaterial: THREE.MeshStandardMaterial;
   setMannequinMode: (mode: MannequinMode) => void;
+  setMannequinModel: (model: MannequinModel) => void;
   setFullKit: (enabled: boolean, shortsColor: string, socksColor: string) => void;
   dispose: () => void;
 }
 
 /**
- * Builds the complete articulated Mixamo-rigged mannequin + seamless garment +
- * optional matching soccer shorts & socks bound to the exact same skeleton!
+ * Builds the complete articulated Mixamo-rigged mannequin (supports Mint.gg CC0 GLB
+ * AND procedural fallback!) + seamless garment + NeDO cloth sim + optional soccer shorts & socks!
  */
 export function buildRiggedGarment(
   garment: GarmentType,
@@ -543,6 +549,7 @@ export function buildRiggedGarment(
 
   const geometries: THREE.BufferGeometry[] = [];
   const paintableMeshes: THREE.SkinnedMesh[] = [];
+  const innerByName = new Map<string, THREE.SkinnedMesh>();
 
   const interiorMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color(baseColor).multiplyScalar(0.32),
@@ -551,10 +558,10 @@ export function buildRiggedGarment(
     side: THREE.BackSide,
   });
 
-  // Sculpted smooth matte chalk-white mannequin body (matches both references!)
+  // Sculpted smooth matte chalk-white mannequin material (used for both Mint.gg CC0 & Procedural!)
   const mannequinMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#dfe2e7'),
-    roughness: 0.58,
+    roughness: 0.62,
     metalness: 0.04,
   });
   const mannequinMesh = buildMannequinMesh(bones, garment, mannequinMaterial);
@@ -602,6 +609,7 @@ export function buildRiggedGarment(
       inner.frustumCulled = false;
       inner.name = `${name}_inner`;
       root.add(inner);
+      innerByName.set(name, inner);
     }
   };
 
@@ -621,52 +629,95 @@ export function buildRiggedGarment(
     addSkinnedPart(right.cuffGeo, 'rightCuff', false);
   }
 
-  // Ensure initial bind matrices are up to date
   bones.hips.updateMatrixWorld(true);
   skeleton.calculateInverses();
 
-  const setMannequinMode = (mode: MannequinMode) => {
-    if (mode === 'ghost') {
-      mannequinMesh.visible = false;
-      shortsMesh.visible = false;
-      socksMesh.visible = false;
-    } else {
-      mannequinMesh.visible = true;
-      mannequinMaterial.color.set(mode === 'graphite' ? '#2c303a' : '#dfe2e7');
-      mannequinMaterial.roughness = mode === 'graphite' ? 0.52 : 0.6;
-    }
-  };
+  const clothController = new NeDOClothController(root, paintableMeshes, innerByName, bones);
 
-  const setFullKit = (enabled: boolean, shortsColor: string, socksColor: string) => {
-    shortsMesh.visible = enabled;
-    socksMesh.visible = enabled;
-    shortsMaterial.color.set(shortsColor);
-    socksMaterial.color.set(socksColor);
-  };
+  let currentMode: MannequinMode = 'matte-white';
+  let currentModel: MannequinModel = 'mint';
+  let disposed = false;
 
-  const dispose = () => {
-    geometries.forEach((g) => g.dispose());
-    mannequinMaterial.dispose();
-    shortsMaterial.dispose();
-    socksMaterial.dispose();
-    interiorMaterial.dispose();
-    skeleton.dispose();
-  };
-
-  return {
+  const built: BuiltRiggedGarment = {
     root,
     bones,
     skeleton,
     paintableMeshes,
+    clothController,
     mannequinMesh,
+    mintMannequinMesh: null,
     mannequinMaterial,
     shortsMesh,
     socksMesh,
     shortsMaterial,
     socksMaterial,
     interiorMaterial,
-    setMannequinMode,
-    setFullKit,
-    dispose,
+    setMannequinMode: (mode: MannequinMode) => {
+      currentMode = mode;
+      const showBody = mode !== 'ghost';
+      const useMint = currentModel === 'mint' && built.mintMannequinMesh !== null;
+      mannequinMesh.visible = showBody && !useMint;
+      if (built.mintMannequinMesh) built.mintMannequinMesh.visible = showBody && useMint;
+      if (!showBody) {
+        shortsMesh.visible = false;
+        socksMesh.visible = false;
+      } else {
+        mannequinMaterial.color.set(mode === 'graphite' ? '#2c303a' : '#e4e6eb');
+        mannequinMaterial.roughness = mode === 'graphite' ? 0.5 : 0.62;
+      }
+    },
+    setMannequinModel: (model: MannequinModel) => {
+      currentModel = model;
+      built.setMannequinMode(currentMode);
+    },
+    setFullKit: (enabled: boolean, shortsColor: string, socksColor: string) => {
+      shortsMesh.visible = enabled;
+      socksMesh.visible = enabled;
+      shortsMaterial.color.set(shortsColor);
+      socksMaterial.color.set(socksColor);
+    },
+    dispose: () => {
+      disposed = true;
+      clothController.dispose();
+      geometries.forEach((g) => g.dispose());
+      if (built.mintMannequinMesh) built.mintMannequinMesh.geometry.dispose();
+      mannequinMaterial.dispose();
+      shortsMaterial.dispose();
+      socksMaterial.dispose();
+      interiorMaterial.dispose();
+      skeleton.dispose();
+    },
   };
+
+  // Async-load CC0 1.0 Mint.gg "Human Figure T-Pose" mannequin GLB and swap seamlessly once ready!
+  loadMintMannequinAsset()
+    .then(({ geo, normalMap }) => {
+      if (disposed) return;
+      const savedRot = bones.hips.rotation.clone();
+      const savedPos = bones.hips.position.clone();
+      const savedBoneRots = bones.all.map((b) => b.rotation.clone());
+
+      // Temporarily return skeleton to rest pose for exact Mint.gg T-Pose→A-Pose bind!
+      for (const b of bones.all) b.rotation.set(0, 0, 0);
+      bones.hips.position.set(0, 0.94, 0);
+      bones.hips.updateMatrixWorld(true);
+
+      const mintMesh = buildMintSkinnedMannequin(geo, normalMap, bones, garment, mannequinMaterial);
+      mintMesh.bind(skeleton);
+      root.add(mintMesh);
+      built.mintMannequinMesh = mintMesh;
+
+      // Restore live animation pose immediately!
+      bones.hips.position.copy(savedPos);
+      bones.hips.rotation.copy(savedRot);
+      bones.all.forEach((b, i) => b.rotation.copy(savedBoneRots[i]));
+      bones.hips.updateMatrixWorld(true);
+
+      built.setMannequinMode(currentMode);
+    })
+    .catch((err) => {
+      console.warn('Mint.gg mannequin GLB failed to load; keeping procedural mannequin.', err);
+    });
+
+  return built;
 }

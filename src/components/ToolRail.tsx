@@ -32,6 +32,7 @@ interface ToolRailProps {
   onSwapColors: () => void;
   onOpenSvgLibrary: () => void;
   onTriggerUpload: () => void;
+  mobileHidden?: boolean;
 }
 
 const SHAPE_OPTIONS: Array<{ id: ToolId; label: string; icon: React.ReactNode }> = [
@@ -53,6 +54,7 @@ export function ToolRail({
   onSwapColors,
   onOpenSvgLibrary,
   onTriggerUpload,
+  mobileHidden = false,
 }: ToolRailProps) {
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [menuTop, setMenuTop] = useState(220);
@@ -63,7 +65,7 @@ export function ToolRail({
     SHAPE_OPTIONS.find((s) => s.id === activeTool)?.icon || <Shapes size={16} />;
 
   return (
-    <aside className="toolrail" aria-label="Editing tools">
+    <aside className={`toolrail ${mobileHidden ? 'mobile-hidden' : ''}`} aria-label="Editing tools">
       <button
         id="tool-select"
         className={`tool-btn ${activeTool === 'select' ? 'active' : ''}`}

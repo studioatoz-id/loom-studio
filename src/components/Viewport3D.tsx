@@ -17,6 +17,7 @@ import {
   Shirt,
   Thermometer,
   User,
+  Wind,
 } from 'lucide-react';
 import { buildRiggedGarment } from '../three/garmentBuilder';
 import type { BuiltRiggedGarment } from '../three/garmentBuilder';
@@ -35,6 +36,7 @@ export interface Viewport3DHandle {
   captureSnapshot: (transparentBg: boolean) => string;
   exportGLB: (filename: string) => void;
   importMotionFile: (file: File) => Promise<void>;
+  resetCloth: () => void;
 }
 
 interface Viewport3DProps {
@@ -111,6 +113,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     animTargetLook: THREE.Vector3 | null;
     sceneSettings: SceneSettings;
     poseTime: number;
+    prevPose: MotionPoseId;
     lastFrameMs: number;
     isPainting: boolean;
     lastUV: { u: number; v: number } | null;
@@ -148,15 +151,22 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
 
     const target = map[preset];
+    const isPortrait = ctx.camera.aspect > 0 && ctx.camera.aspect < 0.85;
+    const distScale = isPortrait && (preset === 'hero' || preset === 'front' || preset === 'back' || preset === 'left' || preset === 'right') ? 1.24 : 1.0;
+    const lookY = isPortrait ? target.look[1] + 0.14 : target.look[1];
+    const px = target.pos[0] * distScale;
+    const py = target.pos[1] + (isPortrait ? 0.10 : 0);
+    const pz = target.pos[2] * distScale;
+
     if (instant) {
-      ctx.camera.position.set(...target.pos);
-      ctx.controls.target.set(...target.look);
+      ctx.camera.position.set(px, py, pz);
+      ctx.controls.target.set(target.look[0], lookY, target.look[2]);
       ctx.controls.update();
       ctx.animTargetPos = null;
       ctx.animTargetLook = null;
     } else {
-      ctx.animTargetPos = new THREE.Vector3(...target.pos);
-      ctx.animTargetLook = new THREE.Vector3(...target.look);
+      ctx.animTargetPos = new THREE.Vector3(px, py, pz);
+      ctx.animTargetLook = new THREE.Vector3(target.look[0], lookY, target.look[2]);
     }
   };
 
@@ -249,6 +259,9 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       } finally {
         URL.revokeObjectURL(url);
       }
+    },
+    resetCloth: () => {
+      threeRef.current?.garment?.clothController.reset();
     },
   }));
 
@@ -427,6 +440,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       animTargetLook: null as THREE.Vector3 | null,
       sceneSettings: scene,
       poseTime: 0.4,
+      prevPose: scene.pose,
       lastFrameMs: performance.now(),
       isPainting: false,
       lastUV: null as { u: number; v: number } | null,
@@ -443,10 +457,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       renderer.setSize(w, h, false);
     };
     updateSize();
+    if (camera.aspect < 0.85) {
+      applyCameraPreset('hero', true);
+    }
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
 
-    // Direct 3D Raycast Brush Painting (works on posed SkinnedMesh jersey too!)
+    // Direct 3D Raycast Brush Painting (hits live NeDO-simulated cloth twins when enabled!)
     const getHit = (e: PointerEvent) => {
       if (!state.garment) return null;
       const rect = canvas.getBoundingClientRect();
@@ -455,7 +472,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         -((e.clientY - rect.top) / rect.height) * 2 + 1
       );
       state.raycaster.setFromCamera(ndc, camera);
-      const hits = state.raycaster.intersectObjects(state.garment.paintableMeshes, false);
+      const targets: THREE.Object3D[] = [];
+      for (const m of state.garment.paintableMeshes) {
+        if (m.visible) targets.push(m);
+      }
+      for (const cm of state.garment.clothController.getClothRaycastOverrides()) {
+        if (cm.visible) targets.push(cm);
+      }
+      const hits = state.raycaster.intersectObjects(targets, false);
       return hits.length > 0 ? hits[0] : null;
     };
 
@@ -523,6 +547,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           applyProceduralPose(state.garment.bones, (s.pose === 'custom' ? 'idle' : s.pose) as PoseId, state.poseTime);
         }
 
+        if (state.prevPose !== s.pose) {
+          state.prevPose = s.pose;
+          state.garment.clothController.reset();
+        }
+        state.garment.clothController.update(dt, s.clothSim);
+
         if (s.turntable && !state.animTargetPos) {
           state.garment.root.rotation.y += dt * 0.48;
         }
@@ -576,9 +606,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const built = buildRiggedGarment(scene.garment, scene.collar, ctx.material, scene.baseColor);
     built.root.rotation.y = prevRotY;
     built.setMannequinMode(scene.mannequinMode);
+    built.setMannequinModel(scene.mannequinModel);
     built.setFullKit(scene.mannequinMode !== 'ghost' && scene.showFullKit, scene.shortsColor, scene.socksColor);
     applyProceduralPose(built.bones, (scene.pose === 'custom' ? 'hero' : scene.pose) as PoseId, ctx.poseTime);
+    built.clothController.reset();
     ctx.garment = built;
+    ctx.prevPose = scene.pose;
     ctx.threeScene.add(built.root);
 
     if (ctx.customClip && scene.pose === 'custom') {
@@ -586,6 +619,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       ctx.mixer.clipAction(ctx.customClip).play();
     }
   }, [scene.garment, scene.collar]);
+
+  // Sync mannequin model (Mint.gg CC0 vs procedural minimal rig)
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx?.garment) return;
+    ctx.garment.setMannequinModel(scene.mannequinModel);
+  }, [scene.mannequinModel]);
 
   // Sync mannequin mode & full kit shorts/socks
   useEffect(() => {
@@ -673,6 +713,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     for (const m of ctx.garment.paintableMeshes) {
       m.material = mat;
     }
+    ctx.garment.clothController.setMaterial(mat);
   }, [scene.channelView, scene.garment, scene.collar]);
 
   // Upload composited CanvasTextures to GPU
@@ -790,7 +831,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           </select>
         </div>
 
-        <div className="hud-pill">
+        <div className="hud-pill hud-pill-scroll">
           {channelOptions.map((c) => (
             <button
               key={c.id}
@@ -850,6 +891,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           title="Toggle Full Soccer Kit (Shorts + Socks)"
         >
           <Shirt size={13} />
+        </button>
+        <button
+          id="rail-btn-cloth"
+          className={`hud-btn ${scene.clothSim.enabled ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0 }}
+          onClick={() =>
+            onUpdateScene({ clothSim: { ...scene.clothSim, enabled: !scene.clothSim.enabled } })
+          }
+          title={`Toggle NeDO Cloth Simulation (${scene.clothSim.enabled ? 'ON' : 'OFF'})`}
+        >
+          <Wind size={13} />
         </button>
         <button
           id="rail-btn-run"
@@ -917,7 +969,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
       {/* Bottom HUD: Camera views + synced resolution readout */}
       <div className="viewport-hud-bottom">
-        <div className="hud-pill">
+        <div className="hud-pill hud-pill-scroll">
           {(['hero', 'front', 'torso', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
             <button
               key={preset}

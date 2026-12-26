@@ -6,7 +6,20 @@ export type BackdropPreset = 'studio-grid' | 'charcoal' | 'cyclorama' | 'crimson
 export type LayoutMode = 'split' | '3d' | '2d';
 export type ChannelView = 'material' | 'color' | 'roughness' | 'metallic' | 'bump' | 'heatmap';
 export type MannequinMode = 'matte-white' | 'graphite' | 'ghost';
+export type MannequinModel = 'mint' | 'procedural';
+export type ClothSolverMode = 'nedo-iter' | 'nedo-webgpu';
 export type MotionPoseId = 'hero' | 'run' | 'sprint' | 'walk' | 'kick' | 'victory' | 'idle' | 'a-pose' | 'custom';
+
+export interface ClothSimSettings {
+  enabled: boolean;
+  solver: ClothSolverMode;
+  iterations: number; // NeDO solver K iterations per substep (2..12)
+  stretchStiffness: number; // tri_ke (5..60)
+  bendStiffness: number; // edge_ke (0.05..1.0 normalized UI scale)
+  friction: number; // Coulomb μf (0..1)
+  wind: number; // m/s subtle breeze (0..12)
+  gravity: number; // m/s² (0..16)
+}
 
 export type PanelId = 'front' | 'back' | 'leftSleeve' | 'rightSleeve' | 'collar' | 'cuffs';
 
@@ -252,6 +265,7 @@ export interface SceneSettings {
   channelView: ChannelView;
   textureQuality: 1024 | 2048;
   mannequinMode: MannequinMode;
+  mannequinModel: MannequinModel;
   showFullKit: boolean;
   shortsColor: string;
   socksColor: string;
@@ -259,6 +273,7 @@ export interface SceneSettings {
   motionPlaying: boolean;
   motionSpeed: number;
   customMotionName: string | null;
+  clothSim: ClothSimSettings;
 }
 
 export interface ProjectFile {

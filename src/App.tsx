@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Layers as LayersIcon, Sliders, SlidersHorizontal } from 'lucide-react';
+import { Box, Layers as LayersIcon, Sliders, SlidersHorizontal, Square } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { Viewport3D } from './components/Viewport3D';
@@ -74,11 +74,17 @@ function downloadDataUrl(url: string, filename: string): void {
 
 const DEFAULT_PRESET = STUDIO_PRESETS[0];
 
+type MobileTab = '3d' | '2d' | 'layers' | 'props' | 'scene';
+
 export function App() {
   const [projectName, setProjectName] = useState('Midnight Club Kit');
   const [layout, setLayout] = useState<LayoutMode>('split');
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [inspectorTab, setInspectorTab] = useState<'layers' | 'props' | 'scene'>('layers');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('3d');
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)').matches : false
+  );
   const [tool, setTool] = useState<ToolId>('select');
   const [fgColor, setFgColor] = useState('#e6953b');
   const [bgColor, setBgColor] = useState('#ffffff');
@@ -103,6 +109,7 @@ export function App() {
     channelView: 'material',
     textureQuality: 1024,
     mannequinMode: 'matte-white',
+    mannequinModel: 'mint',
     showFullKit: true,
     shortsColor: '#f1f3f6',
     socksColor: '#f1f3f6',
@@ -110,7 +117,25 @@ export function App() {
     motionPlaying: true,
     motionSpeed: 1.0,
     customMotionName: null,
+    clothSim: {
+      enabled: true,
+      solver: 'nedo-iter',
+      iterations: 5,
+      stretchStiffness: 20,
+      bendStiffness: 0.35,
+      friction: 0.6,
+      wind: 1.4,
+      gravity: 9.81,
+    },
   });
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const [layers, setLayers] = useState<Layer[]>(() => DEFAULT_PRESET.buildLayers());
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
@@ -822,7 +847,12 @@ export function App() {
         const proj = JSON.parse(text) as ProjectFile;
         await storeRef.current.loadFromDataUrls(proj.paintBuffers || {});
         setProjectName(proj.name || 'Imported Project');
-        setScene(proj.scene);
+        setScene((prev) => ({
+          ...prev,
+          ...proj.scene,
+          mannequinModel: proj.scene.mannequinModel ?? 'mint',
+          clothSim: proj.scene.clothSim ?? prev.clothSim,
+        }));
         setLayers(proj.layers);
         setSelectedLayerId(proj.layers[proj.layers.length - 1]?.id ?? null);
         historyRef.current.clear();
@@ -894,6 +924,22 @@ export function App() {
   const selectedLayer = layers.find((l) => l.id === selectedLayerId) || null;
   void historyTick;
 
+  const show3D = isMobile ? mobileTab === '3d' : layout !== '2d';
+  const show2D = isMobile ? mobileTab === '2d' : layout !== '3d';
+  const showInspector = isMobile ? mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene' : true;
+  const effectiveInspectorTab = isMobile
+    ? mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene'
+      ? mobileTab
+      : inspectorTab
+    : inspectorTab;
+
+  const handleMobileTab = (tab: MobileTab) => {
+    setMobileTab(tab);
+    if (tab === 'layers' || tab === 'props' || tab === 'scene') {
+      setInspectorTab(tab);
+    }
+  };
+
   const toolHints: Record<ToolId, string> = {
     select: 'Click to select · Drag handles to scale/rotate · Alt disables snap',
     node: 'Drag anchors or handles · Click curve to insert node · Double-click toggles smooth',
@@ -935,9 +981,10 @@ export function App() {
           activeTool={tool}
           fgColor={fgColor}
           bgColor={bgColor}
+          mobileHidden={isMobile && mobileTab !== '2d'}
           onSelectTool={(t) => {
             setTool(t);
-            if (t === 'brush' || t === 'eraser') setInspectorTab('layers');
+            if (!isMobile && (t === 'brush' || t === 'eraser')) setInspectorTab('layers');
           }}
           onChangeFg={setFgColor}
           onChangeBg={setBgColor}
@@ -949,120 +996,160 @@ export function App() {
           onTriggerUpload={() => fileInputRef.current?.click()}
         />
 
-        <div ref={workAreaRef} className="viewports-area">
-          {layout !== '2d' && (
-            <div style={{ flex: layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%', display: 'flex', minWidth: 0 }}>
-              <Viewport3D
-                ref={viewport3DRef}
-                scene={scene}
-                textureTargets={targetsRef.current}
-                textureVersion={textureVersion}
-                onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
-                onPaint3DStroke={handlePaint3DStroke}
-                onTriggerMotionUpload={() => motionInputRef.current?.click()}
-                onNotify={showToast}
-              />
-            </div>
-          )}
-
-          {layout === 'split' && (
-            <div
-              className="split-handle"
-              onMouseDown={() => {
-                splitDragRef.current = true;
-              }}
-              title="Drag to resize 3D / 2D viewports"
-            />
-          )}
-
-          {layout !== '3d' && (
-            <div style={{ flex: '1 1 0%', display: 'flex', minWidth: 0 }}>
-              <Canvas2D
-                layers={layers}
-                selectedLayerId={selectedLayerId}
-                editingMask={editingMask}
-                tool={tool}
-                brush={brush}
-                foregroundColor={fgColor}
-                scene={scene}
-                uvSpec={uvSpec}
-                store={storeRef.current}
-                textureTargets={targetsRef.current}
-                textureVersion={textureVersion}
-                selectedNodeId={selectedNodeId}
-                onSelectLayer={(id) => {
-                  setSelectedLayerId(id);
-                  setEditingMask(false);
+        {(show3D || show2D) && (
+          <div ref={workAreaRef} className="viewports-area">
+            {show3D && (
+              <div
+                style={{
+                  flex: !isMobile && layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%',
+                  display: 'flex',
+                  minWidth: 0,
+                  minHeight: 0,
                 }}
-                onSelectNode={setSelectedNodeId}
-                onUpdateLayer={updateLayer}
-                onCreateLayer={createLayer}
-                onBrushStroke={handleBrushStroke}
-                onSampleColor={(hex) => {
-                  setFgColor(hex);
-                  setTool('brush');
-                  showToast(`Sampled ${hex}`);
-                }}
-                onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
-                onDropFiles={handleFilesImport}
-                onCursorMove={(x, y, panel) => setCursorInfo({ x: Math.round(x), y: Math.round(y), panel })}
-                onBeginHistoryBatch={() => pushHistory()}
-              />
-            </div>
-          )}
-        </div>
+              >
+                <Viewport3D
+                  ref={viewport3DRef}
+                  scene={scene}
+                  textureTargets={targetsRef.current}
+                  textureVersion={textureVersion}
+                  onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+                  onPaint3DStroke={handlePaint3DStroke}
+                  onTriggerMotionUpload={() => motionInputRef.current?.click()}
+                  onNotify={showToast}
+                />
+              </div>
+            )}
 
-        {/* Right Substance-style Studio Inspector */}
-        <aside className="inspector" aria-label="Studio inspector">
-          <div className="inspector-tabs">
-            <button
-              id="tab-layers"
-              className={`inspector-tab ${inspectorTab === 'layers' ? 'active' : ''}`}
-              onClick={() => setInspectorTab('layers')}
-            >
-              <LayersIcon size={12} /> Layers
-            </button>
-            <button
-              id="tab-props"
-              className={`inspector-tab ${inspectorTab === 'props' ? 'active' : ''}`}
-              onClick={() => setInspectorTab('props')}
-            >
-              <SlidersHorizontal size={12} /> Props
-            </button>
-            <button
-              id="tab-scene"
-              className={`inspector-tab ${inspectorTab === 'scene' ? 'active' : ''}`}
-              onClick={() => setInspectorTab('scene')}
-            >
-              <Sliders size={12} /> Scene
-            </button>
+            {!isMobile && layout === 'split' && (
+              <div
+                className="split-handle"
+                onMouseDown={() => {
+                  splitDragRef.current = true;
+                }}
+                title="Drag to resize 3D / 2D viewports"
+              />
+            )}
+
+            {show2D && (
+              <div style={{ flex: isMobile ? '1 1 100%' : '1 1 0%', display: 'flex', minWidth: 0, minHeight: 0 }}>
+                <Canvas2D
+                  layers={layers}
+                  selectedLayerId={selectedLayerId}
+                  editingMask={editingMask}
+                  tool={tool}
+                  brush={brush}
+                  foregroundColor={fgColor}
+                  scene={scene}
+                  uvSpec={uvSpec}
+                  store={storeRef.current}
+                  textureTargets={targetsRef.current}
+                  textureVersion={textureVersion}
+                  selectedNodeId={selectedNodeId}
+                  onSelectLayer={(id) => {
+                    setSelectedLayerId(id);
+                    setEditingMask(false);
+                  }}
+                  onSelectNode={setSelectedNodeId}
+                  onUpdateLayer={updateLayer}
+                  onCreateLayer={createLayer}
+                  onBrushStroke={handleBrushStroke}
+                  onSampleColor={(hex) => {
+                    setFgColor(hex);
+                    setTool('brush');
+                    showToast(`Sampled ${hex}`);
+                  }}
+                  onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+                  onDropFiles={handleFilesImport}
+                  onCursorMove={(x, y, panel) => setCursorInfo({ x: Math.round(x), y: Math.round(y), panel })}
+                  onBeginHistoryBatch={() => pushHistory()}
+                />
+              </div>
+            )}
           </div>
+        )}
 
-          {inspectorTab === 'layers' && (
-            <>
-              <LayersPanel
-                layers={layers}
-                selectedLayerId={selectedLayerId}
-                editingMask={editingMask}
-                store={storeRef.current}
-                uvSpec={uvSpec}
-                textureVersion={textureVersion}
-                onSelectLayer={(id, editMask = false) => {
-                  setSelectedLayerId(id);
-                  setEditingMask(editMask);
-                }}
-                onUpdateLayer={updateLayer}
-                onAddPaintLayer={handleAddPaintLayer}
-                onAddFillLayer={handleAddFillLayer}
-                onToggleMask={handleToggleMask}
-                onInvertMask={handleInvertMask}
-                onDeleteMask={handleDeleteMask}
-                onDuplicateLayer={handleDuplicateLayer}
-                onDeleteLayer={handleDeleteLayer}
-                onMergeDown={handleMergeDown}
-                onReorderLayer={handleReorderLayer}
-              />
-              <div className="layers-split-props">
+        {/* Right Substance-style Studio Inspector (full-width pane on mobile tab) */}
+        {showInspector && (
+          <aside className="inspector" aria-label="Studio inspector">
+            <div className="inspector-tabs">
+              <button
+                id="tab-layers"
+                className={`inspector-tab ${effectiveInspectorTab === 'layers' ? 'active' : ''}`}
+                onClick={() => setInspectorTab('layers')}
+              >
+                <LayersIcon size={12} /> Layers
+              </button>
+              <button
+                id="tab-props"
+                className={`inspector-tab ${effectiveInspectorTab === 'props' ? 'active' : ''}`}
+                onClick={() => setInspectorTab('props')}
+              >
+                <SlidersHorizontal size={12} /> Props
+              </button>
+              <button
+                id="tab-scene"
+                className={`inspector-tab ${effectiveInspectorTab === 'scene' ? 'active' : ''}`}
+                onClick={() => setInspectorTab('scene')}
+              >
+                <Sliders size={12} /> Scene
+              </button>
+            </div>
+
+            {effectiveInspectorTab === 'layers' && (
+              <>
+                <LayersPanel
+                  layers={layers}
+                  selectedLayerId={selectedLayerId}
+                  editingMask={editingMask}
+                  store={storeRef.current}
+                  uvSpec={uvSpec}
+                  textureVersion={textureVersion}
+                  onSelectLayer={(id, editMask = false) => {
+                    setSelectedLayerId(id);
+                    setEditingMask(editMask);
+                  }}
+                  onUpdateLayer={updateLayer}
+                  onAddPaintLayer={handleAddPaintLayer}
+                  onAddFillLayer={handleAddFillLayer}
+                  onToggleMask={handleToggleMask}
+                  onInvertMask={handleInvertMask}
+                  onDeleteMask={handleDeleteMask}
+                  onDuplicateLayer={handleDuplicateLayer}
+                  onDeleteLayer={handleDeleteLayer}
+                  onMergeDown={handleMergeDown}
+                  onReorderLayer={handleReorderLayer}
+                />
+                <div className="layers-split-props">
+                  <PropertiesPanel
+                    tool={tool}
+                    brush={brush}
+                    editingMask={editingMask}
+                    layer={selectedLayer}
+                    selectedNodeId={selectedNodeId}
+                    uvSpec={uvSpec}
+                    onUpdateBrush={(p) => setBrush((b) => ({ ...b, ...p }))}
+                    onUpdateLayer={updateLayer}
+                    onConvertShapeToPath={handleConvertShapeToPath}
+                    onConvertSvgToPaths={handleConvertSvgToPaths}
+                    onClearPaintLayer={(id) => {
+                      const l = layers.find((x) => x.id === id);
+                      if (l?.type === 'paint') {
+                        pushHistory([l.bufferKey]);
+                        storeRef.current.clear(l.bufferKey);
+                        scheduleComposite();
+                        showToast('Cleared paint layer');
+                      }
+                    }}
+                    onAlignLayerToPanel={handleAlignLayerToPanel}
+                    onSelectNode={setSelectedNodeId}
+                    compact
+                  />
+                </div>
+              </>
+            )}
+
+            {effectiveInspectorTab === 'props' && (
+              <div className="inspector-scroll">
                 <PropertiesPanel
                   tool={tool}
                   brush={brush}
@@ -1085,49 +1172,67 @@ export function App() {
                   }}
                   onAlignLayerToPanel={handleAlignLayerToPanel}
                   onSelectNode={setSelectedNodeId}
-                  compact
                 />
               </div>
-            </>
-          )}
+            )}
 
-          {inspectorTab === 'props' && (
-            <div className="inspector-scroll">
-              <PropertiesPanel
-                tool={tool}
-                brush={brush}
-                editingMask={editingMask}
-                layer={selectedLayer}
-                selectedNodeId={selectedNodeId}
-                uvSpec={uvSpec}
-                onUpdateBrush={(p) => setBrush((b) => ({ ...b, ...p }))}
-                onUpdateLayer={updateLayer}
-                onConvertShapeToPath={handleConvertShapeToPath}
-                onConvertSvgToPaths={handleConvertSvgToPaths}
-                onClearPaintLayer={(id) => {
-                  const l = layers.find((x) => x.id === id);
-                  if (l?.type === 'paint') {
-                    pushHistory([l.bufferKey]);
-                    storeRef.current.clear(l.bufferKey);
-                    scheduleComposite();
-                    showToast('Cleared paint layer');
-                  }
+            {effectiveInspectorTab === 'scene' && (
+              <ScenePanel
+                scene={scene}
+                onUpdateScene={(p) => setScene((s) => ({ ...s, ...p }))}
+                onTriggerMotionUpload={() => motionInputRef.current?.click()}
+                onResetCloth={() => {
+                  viewport3DRef.current?.resetCloth();
+                  showToast('Cloth drape reset');
                 }}
-                onAlignLayerToPanel={handleAlignLayerToPanel}
-                onSelectNode={setSelectedNodeId}
               />
-            </div>
-          )}
-
-          {inspectorTab === 'scene' && (
-            <ScenePanel
-              scene={scene}
-              onUpdateScene={(p) => setScene((s) => ({ ...s, ...p }))}
-              onTriggerMotionUpload={() => motionInputRef.current?.click()}
-            />
-          )}
-        </aside>
+            )}
+          </aside>
+        )}
       </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Studio sections">
+        <button
+          id="mobile-tab-3d"
+          className={`mobile-nav-btn ${mobileTab === '3d' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('3d')}
+        >
+          <Box size={16} />
+          <span>3D</span>
+        </button>
+        <button
+          id="mobile-tab-2d"
+          className={`mobile-nav-btn ${mobileTab === '2d' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('2d')}
+        >
+          <Square size={16} />
+          <span>2D UV</span>
+        </button>
+        <button
+          id="mobile-tab-layers"
+          className={`mobile-nav-btn ${mobileTab === 'layers' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('layers')}
+        >
+          <LayersIcon size={16} />
+          <span>Layers</span>
+        </button>
+        <button
+          id="mobile-tab-props"
+          className={`mobile-nav-btn ${mobileTab === 'props' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('props')}
+        >
+          <SlidersHorizontal size={16} />
+          <span>Props</span>
+        </button>
+        <button
+          id="mobile-tab-scene"
+          className={`mobile-nav-btn ${mobileTab === 'scene' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('scene')}
+        >
+          <Sliders size={16} />
+          <span>Scene</span>
+        </button>
+      </nav>
 
       <footer className="statusbar">
         <div className="statusbar-group">
