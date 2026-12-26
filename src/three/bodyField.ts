@@ -1248,12 +1248,12 @@ export function buildBoneFittedColliders(
     }
   }
 
-  // 8. Thighs (2 slice-fitted capsules each, low friction so swinging legs don't snag lower hem)
-  const legSpecs: ReadonlyArray<[string, THREE.Bone, string, THREE.Vector3, THREE.Vector3]> = [
-    ['L', bones.leftUpLeg, 'LeftUpLeg', pLUpLeg, pLKnee],
-    ['R', bones.rightUpLeg, 'RightUpLeg', pRUpLeg, pRKnee],
+  // 8. Thighs & Shins (low friction so swinging legs don't snag hems, robes, or dresses)
+  const legSpecs: ReadonlyArray<[string, THREE.Bone, THREE.Bone, string, THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
+    ['L', bones.leftUpLeg, bones.leftLeg, 'LeftUpLeg', pLUpLeg, pLKnee, wp(bones.leftFoot)],
+    ['R', bones.rightUpLeg, bones.rightLeg, 'RightUpLeg', pRUpLeg, pRKnee, wp(bones.rightFoot)],
   ];
-  for (const [side, upBone, upName, pU, pK] of legSpecs) {
+  for (const [side, upBone, legBone, upName, pU, pK, pFt] of legSpecs) {
     if (hasVerts) {
       const thU = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.10, 0.52, 0.002 + shortsBoost, 0.064, 0.100);
       const thL = fitSliceCapsule(verts, boneIdx4, boneWgt4, boneSet(upName), pU, pK, 0.48, 0.94, 0.002 + shortsBoost * 0.7, 0.052, 0.088);
@@ -1263,6 +1263,7 @@ export function buildBoneFittedColliders(
       addCapsule(`thigh_u_${side}`, upBone, pU.clone().lerp(pK, 0.10), pU.clone().lerp(pK, 0.52), 0.082 + shortsBoost, { friction: 0.12, lowFriction: true });
       addCapsule(`thigh_l_${side}`, upBone, pU.clone().lerp(pK, 0.48), pU.clone().lerp(pK, 0.94), 0.068 + shortsBoost * 0.7, { friction: 0.10, lowFriction: true });
     }
+    addCapsule(`shin_${side}`, legBone, pK.clone().lerp(pFt, 0.06), pK.clone().lerp(pFt, 0.88), 0.048, { friction: 0.08, lowFriction: true });
   }
 
   return capsules;
@@ -1420,9 +1421,12 @@ export function conformGarmentToBodyField(
   partFlags: Uint8Array,
   invMass: Float32Array,
   adjLists: number[][],
-  bodyField: MannequinBodyField
+  bodyField: MannequinBodyField,
+  opts?: { skirtStartY?: number; preserveWideSleeves?: boolean }
 ): void {
   const simCount = pos.length / 3;
+  const skirtStartY = opts?.skirtStartY;
+  const preserveWideSleeves = Boolean(opts?.preserveWideSleeves);
 
   for (let i = 0; i < simCount; i++) {
     const i3 = i * 3;
@@ -1456,6 +1460,8 @@ export function conformGarmentToBodyField(
         const newR =
           env.radialDist < desiredR
             ? desiredR
+            : preserveWideSleeves
+            ? env.radialDist
             : lerp(env.radialDist, desiredR, 0.72 * blend);
         const deltaR = newR - env.radialDist;
         x += env.uDir.x * deltaR;
@@ -1486,6 +1492,21 @@ export function conformGarmentToBodyField(
           x = lerp(x, hit.x + hit.nx * targetOff, wrapBlend);
           y = lerp(y, hit.y + hit.ny * targetOff, isShoulder ? wrapBlend * 0.82 : wrapBlend * 0.35);
           z = lerp(z, hit.z + hit.nz * targetOff, wrapBlend);
+        }
+      }
+    } else if (skirtStartY !== undefined && y < skirtStartY) {
+      // Flared skirt / robe / dress: NEVER shrink-wrap inward — only push outward if inside pelvis/hips!
+      if (y >= 0.76) {
+        const [cx, cz] = bodyField.sampleCenter(y);
+        const dx = x - cx;
+        const dz = z - cz;
+        const curR = Math.hypot(dx, dz) || 1e-5;
+        const th = Math.atan2(dx, dz);
+        const bodyR = bodyField.sampleTrunkRadius(y, th);
+        const minR = bodyR + 0.014;
+        if (curR < minR) {
+          x = cx + (dx / curR) * minR;
+          z = cz + (dz / curR) * minR;
         }
       }
     } else {

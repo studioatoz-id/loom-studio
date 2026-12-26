@@ -30,8 +30,17 @@ interface TopBarProps {
 const GARMENT_OPTIONS: Array<{ value: GarmentType; label: string }> = [
   { value: 'soccer-jersey', label: 'Soccer Jersey' },
   { value: 'crew-tshirt', label: 'Crewneck Tee' },
+  { value: 'polo-shirt', label: 'Polo Shirt' },
   { value: 'long-sleeve', label: 'Long-Sleeve Kit' },
   { value: 'tank-top', label: 'Athletic Tank' },
+  { value: 'gamis', label: 'Gamis Robe' },
+  { value: 'dress', label: 'A-Line Dress' },
+  { value: 'princess-dress', label: 'Princess Dress' },
+  { value: 'doom-robe', label: 'Doctor Doom Robe' },
+  { value: 'f4-jacket', label: 'Fantastic Four Jacket' },
+  { value: 'mha-jacket', label: 'Boku no Hero Jacket' },
+  { value: 'akatsuki-robe', label: 'Akatsuki Robe' },
+  { value: 'shino-jacket', label: 'Aburame Shino Jacket' },
 ];
 
 export function TopBar({

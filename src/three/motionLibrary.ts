@@ -19,14 +19,14 @@ export interface MotionPreset {
 }
 
 export const MOTION_PRESETS: MotionPreset[] = [
+  { id: 'a-pose', label: 'No Animation (Static)', loop: false, defaultPlaying: false },
   { id: 'hero', label: 'Hero Pose', loop: true, defaultPlaying: false },
+  { id: 'walk', label: 'Runway Walk', loop: true, defaultPlaying: true },
   { id: 'run', label: 'Running', loop: true, defaultPlaying: true },
   { id: 'sprint', label: 'Sprint', loop: true, defaultPlaying: true },
-  { id: 'walk', label: 'Runway Walk', loop: true, defaultPlaying: true },
   { id: 'kick', label: 'Soccer Kick', loop: true, defaultPlaying: true },
   { id: 'victory', label: 'Victory', loop: true, defaultPlaying: false },
   { id: 'idle', label: 'Idle Breath', loop: true, defaultPlaying: true },
-  { id: 'a-pose', label: 'A-Pose Fit', loop: true, defaultPlaying: false },
 ];
 
 type EulerMap = Partial<Record<keyof Omit<MannequinBones, 'all' | 'byName'>, [number, number, number]>>;
@@ -47,16 +47,14 @@ function setRot(bones: MannequinBones, map: EulerMap, hipsOffsetY = 0, hipsOffse
 }
 
 /**
- * Evaluates crisp, dynamic athletic mannequin motion at normalized phase time t (seconds).
+ * Evaluates natural human biomechanical motion at phase time t (seconds).
  * Sign conventions:
- *  - +X rotation tilts limb BACK/DOWN or bends knee BACK depending on bone:
- *    - Legs hanging -Y: rotX < 0 lifts leg FORWARD (+Z), rotX > 0 kicks leg BACK (-Z).
- *    - Knees (shin -Y): rotX > 0 bends shin BACKWARD (anatomical knee bend!).
- *    - Spine leaning forward: rotX > 0 leans torso FORWARD (+Z).
- *    - Arms hanging outward-down (+X,-Y for Left; -X,-Y for Right):
- *      - LeftArm rotZ < 0 drops arm down to side; rotY < 0 swings arm FORWARD (+Z)!
- *      - RightArm rotZ > 0 drops arm down to side; rotY > 0 swings arm FORWARD (+Z)!
- *      - LeftForeArm rotY < 0 / rotZ > 0 bends elbow forward!
+ *  - Legs hanging -Y: rotX < 0 swings thigh FORWARD (+Z), rotX > 0 extends BACK (-Z).
+ *  - Knees (shin -Y): rotX > 0 bends shin BACKWARD (anatomical knee flexion).
+ *  - Spine: rotX > 0 leans torso FORWARD (+Z).
+ *  - Arms dropped along sides via leftArm.rz < 0 / rightArm.rz > 0:
+ *    - rotX < 0 swings arm FORWARD (+Z) in the sagittal plane (contralateral to legs!).
+ *    - foreArm.rx < 0 flexes elbow forward/up naturally!
  */
 export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: number): void {
   const sin = Math.sin;
@@ -73,17 +71,17 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
     setRot(
       bones,
       {
-        hips: [0.02, sway * 0.04, sway * 0.02],
-        spine: [0.02 + b * 0.015, -sway * 0.02, -sway * 0.02],
-        spine2: [0.02 + b * 0.025, 0, 0],
-        neck: [-0.02 - b * 0.015, sway * 0.03, 0],
-        leftArm: [0.04, -0.08 + b * 0.02, -0.44 - b * 0.02],
-        leftForeArm: [-0.14, -0.18, 0.12],
-        rightArm: [0.04, 0.08 - b * 0.02, 0.44 + b * 0.02],
-        rightForeArm: [-0.14, 0.18, -0.12],
-        leftUpLeg: [-0.04, -0.04, 0.02],
-        leftLeg: [0.05, 0, 0],
-        rightUpLeg: [0.04, 0.04, -0.02],
+        hips: [0.015, sway * 0.03, sway * 0.015],
+        spine: [0.015 + b * 0.012, -sway * 0.015, -sway * 0.015],
+        spine2: [0.015 + b * 0.02, 0, 0],
+        neck: [-0.015 - b * 0.012, sway * 0.02, 0],
+        leftArm: [0.04 + b * 0.015, -0.05, -0.48 - b * 0.015],
+        leftForeArm: [-0.18, -0.06, 0.05],
+        rightArm: [0.04 + b * 0.015, 0.05, 0.48 + b * 0.015],
+        rightForeArm: [-0.18, 0.06, -0.05],
+        leftUpLeg: [-0.03, -0.03, 0.02],
+        leftLeg: [0.04, 0, 0],
+        rightUpLeg: [0.03, 0.03, -0.02],
         rightLeg: [0.04, 0, 0],
       },
       b * 0.004
@@ -96,24 +94,24 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
     setRot(
       bones,
       {
-        hips: [0.02, -0.18, 0.04],
-        spine: [0.03, 0.09, -0.03],
-        spine1: [0.02, 0.08, -0.02],
-        spine2: [0.02 + b * 0.02, 0.06, -0.02],
-        neck: [-0.02, -0.06, 0.02],
-        head: [0.02, -0.1, 0],
-        leftArm: [0.12, -0.32, -0.32],
-        leftForeArm: [-0.36, -0.58, 0.35],
-        rightArm: [-0.08, 0.25, 0.36],
-        rightForeArm: [-0.28, 0.42, -0.2],
-        leftUpLeg: [-0.18, -0.12, 0.08],
-        leftLeg: [0.22, 0, 0],
-        leftFoot: [-0.05, 0, 0],
-        rightUpLeg: [0.14, 0.16, -0.07],
-        rightLeg: [0.12, 0, 0],
-        rightFoot: [-0.18, 0, 0],
+        hips: [0.02, -0.18, 0.03],
+        spine: [0.02, 0.08, -0.02],
+        spine1: [0.02, 0.07, -0.02],
+        spine2: [0.02 + b * 0.015, 0.06, -0.015],
+        neck: [-0.02, -0.06, 0.015],
+        head: [0.01, -0.1, 0],
+        leftArm: [0.08, -0.08, -0.42],
+        leftForeArm: [-0.42, -0.12, 0.08],
+        rightArm: [-0.12, 0.08, 0.42],
+        rightForeArm: [-0.36, 0.12, -0.08],
+        leftUpLeg: [-0.16, -0.1, 0.07],
+        leftLeg: [0.2, 0, 0],
+        leftFoot: [-0.04, 0, 0],
+        rightUpLeg: [0.12, 0.14, -0.06],
+        rightLeg: [0.1, 0, 0],
+        rightFoot: [-0.14, 0, 0],
       },
-      -0.015 + b * 0.004
+      -0.012 + b * 0.004
     );
     return;
   }
@@ -128,11 +126,11 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
         spine2: [-0.08 + b * 0.02, 0.05, 0],
         head: [-0.18, -0.04, 0],
         leftShoulder: [0, 0, 0.18],
-        leftArm: [-0.25, -0.3, 1.38 + b * 0.04],
-        leftForeArm: [-0.32, -0.15, 0.45],
+        leftArm: [-0.25, -0.25, 1.38 + b * 0.04],
+        leftForeArm: [-0.32, -0.15, 0.35],
         rightShoulder: [0, 0, -0.18],
-        rightArm: [-0.25, 0.3, -1.38 - b * 0.04],
-        rightForeArm: [-0.32, 0.15, -0.45],
+        rightArm: [-0.25, 0.25, -1.38 - b * 0.04],
+        rightForeArm: [-0.32, 0.15, -0.35],
         leftUpLeg: [-0.16, -0.14, 0.12],
         leftLeg: [0.2, 0, 0],
         rightUpLeg: [0.14, 0.14, -0.12],
@@ -144,26 +142,34 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
   }
 
   if (pose === 'walk') {
-    const w = t * 4.4;
+    const w = t * 4.2;
     const s = sin(w);
-    const bounce = Math.abs(cos(w)) * 0.028 - 0.016;
+    const legAmp = 0.42;
+    const armAmp = 0.34;
+    const kneeAmp = 0.62;
+    const bounce = -cos(2 * w) * 0.016 - 0.012;
+    const leftKnee = 0.08 + Math.pow(Math.max(0, sin(w + 1.95)), 1.35) * kneeAmp + Math.max(0, sin(w - 0.5)) * 0.14;
+    const rightKnee = 0.08 + Math.pow(Math.max(0, sin(w + Math.PI + 1.95)), 1.35) * kneeAmp + Math.max(0, sin(w + Math.PI - 0.5)) * 0.14;
+
     setRot(
       bones,
       {
-        hips: [0.03, s * 0.12, -s * 0.045],
-        spine: [0.03, -s * 0.07, s * 0.02],
-        spine2: [0.02, -s * 0.09, s * 0.02],
-        neck: [-0.02, s * 0.04, 0],
-        leftArm: [0.06, -s * 0.32, -0.42],
-        leftForeArm: [-0.24, -0.22 - Math.max(0, s) * 0.15, 0.12],
-        rightArm: [0.06, -s * 0.32, 0.42],
-        rightForeArm: [-0.24, 0.22 + Math.max(0, -s) * 0.15, -0.12],
-        leftUpLeg: [-s * 0.42, -0.02, 0.02],
-        leftLeg: [Math.max(0.05, sin(w - 0.9) * 0.55 + 0.25), 0, 0],
-        leftFoot: [s * 0.18, 0, 0],
-        rightUpLeg: [s * 0.42, 0.02, -0.02],
-        rightLeg: [Math.max(0.05, sin(w + Math.PI - 0.9) * 0.55 + 0.25), 0, 0],
-        rightFoot: [-s * 0.18, 0, 0],
+        hips: [0.02, s * 0.10, -s * 0.03],
+        spine: [0.02, -s * 0.06, s * 0.015],
+        spine2: [0.02, -s * 0.12, s * 0.015],
+        neck: [-0.02, s * 0.06, 0],
+        // Contralateral sagittal arm swing (left leg forward s>0 -> right arm forward rx<0!)
+        leftArm: [s * armAmp + 0.04, -0.05, -0.52],
+        leftForeArm: [-0.22 - Math.max(0, -s) * 0.24, -0.06, 0.04],
+        rightArm: [-s * armAmp + 0.04, 0.05, 0.52],
+        rightForeArm: [-0.22 - Math.max(0, s) * 0.24, 0.06, -0.04],
+        // Human heel-strike / swing knee flexion
+        leftUpLeg: [-s * legAmp, 0, 0.02],
+        leftLeg: [leftKnee, 0, 0],
+        leftFoot: [cos(w) * 0.18 - Math.max(0, s) * 0.14, 0, 0],
+        rightUpLeg: [s * legAmp, 0, -0.02],
+        rightLeg: [rightKnee, 0, 0],
+        rightFoot: [-cos(w) * 0.18 - Math.max(0, -s) * 0.14, 0, 0],
       },
       bounce
     );
@@ -172,34 +178,37 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
 
   if (pose === 'run' || pose === 'sprint') {
     const isSprint = pose === 'sprint';
-    const w = t * (isSprint ? 9.6 : 7.4);
+    const w = t * (isSprint ? 9.2 : 7.0);
     const s = sin(w);
-    const legAmp = isSprint ? 0.98 : 0.72;
-    const armAmp = isSprint ? 0.95 : 0.72;
-    const lean = isSprint ? 0.28 : 0.16;
-    const bounce = Math.abs(cos(w)) * (isSprint ? 0.068 : 0.05) - 0.032;
+    const legAmp = isSprint ? 0.92 : 0.68;
+    const armAmp = isSprint ? 0.86 : 0.64;
+    const kneeAmp = isSprint ? 1.42 : 1.08;
+    const lean = isSprint ? 0.24 : 0.14;
+    const bounce = -cos(2 * w) * (isSprint ? 0.036 : 0.026) - 0.024;
+    const leftKnee = 0.08 + Math.pow(Math.max(0, sin(w + 1.95)), 1.35) * kneeAmp + Math.max(0, sin(w - 0.5)) * 0.14;
+    const rightKnee = 0.08 + Math.pow(Math.max(0, sin(w + Math.PI + 1.95)), 1.35) * kneeAmp + Math.max(0, sin(w + Math.PI - 0.5)) * 0.14;
 
     setRot(
       bones,
       {
-        hips: [lean * 0.6, s * (isSprint ? 0.22 : 0.16), -s * 0.04],
-        spine: [lean * 0.45, -s * 0.16, s * 0.03],
-        spine1: [lean * 0.3, -s * 0.12, 0],
-        spine2: [lean * 0.22, -s * 0.18, 0],
-        neck: [-lean * 0.55, s * 0.08, 0],
-        head: [-lean * 0.28, s * 0.05, 0],
-        // Opposite arm drive
-        leftArm: [0.18, -s * armAmp, -0.44],
-        leftForeArm: [-0.42, -0.95 - s * 0.18, 0.34],
-        rightArm: [0.18, -s * armAmp, 0.44],
-        rightForeArm: [-0.42, 0.95 - s * 0.18, -0.34],
-        // Dynamic mid-stride knee tuck
-        leftUpLeg: [-s * legAmp - 0.12, 0, 0.02],
-        leftLeg: [Math.max(0.14, (cos(w + 0.5) * 0.5 + 0.5) * (isSprint ? 1.48 : 1.15)), 0, 0],
-        leftFoot: [s * 0.28, 0, 0],
-        rightUpLeg: [s * legAmp - 0.12, 0, -0.02],
-        rightLeg: [Math.max(0.14, (-cos(w + 0.5) * 0.5 + 0.5) * (isSprint ? 1.48 : 1.15)), 0, 0],
-        rightFoot: [-s * 0.28, 0, 0],
+        hips: [lean * 0.55, s * (isSprint ? 0.12 : 0.10), -s * 0.03],
+        spine: [lean * 0.42, -s * 0.08, s * 0.02],
+        spine1: [lean * 0.28, -s * 0.08, 0],
+        spine2: [lean * 0.20, -s * (isSprint ? 0.16 : 0.14), 0],
+        neck: [-lean * 0.50, s * 0.08, 0],
+        head: [-lean * 0.24, s * 0.05, 0],
+        // Athletic contralateral arm pump in sagittal plane (bent ~75-90° elbows, zero chest clipping!)
+        leftArm: [s * armAmp + 0.05, -0.05, -0.52],
+        leftForeArm: [-0.95 - Math.max(0, -s) * 0.35, -0.10, 0.06],
+        rightArm: [-s * armAmp + 0.05, 0.05, 0.52],
+        rightForeArm: [-0.95 - Math.max(0, s) * 0.35, 0.10, -0.06],
+        // Dynamic human stride & swing-phase knee recovery
+        leftUpLeg: [-s * legAmp - 0.08, 0, 0.02],
+        leftLeg: [leftKnee, 0, 0],
+        leftFoot: [cos(w) * 0.22 - Math.max(0, s) * 0.12, 0, 0],
+        rightUpLeg: [s * legAmp - 0.08, 0, -0.02],
+        rightLeg: [rightKnee, 0, 0],
+        rightFoot: [-cos(w) * 0.22 - Math.max(0, -s) * 0.12, 0, 0],
       },
       bounce
     );
@@ -207,27 +216,27 @@ export function applyProceduralPose(bones: MannequinBones, pose: PoseId, t: numb
   }
 
   if (pose === 'kick') {
-    const phase = (sin(t * 3.4) + 1) * 0.5; // 0 wind-up -> 1 strike follow-through
+    const phase = (sin(t * 3.2) + 1) * 0.5; // 0 wind-up -> 1 strike follow-through
     const swing = phase * 2 - 1; // -1..+1
     setRot(
       bones,
       {
-        hips: [0.06 - swing * 0.06, -swing * 0.36, swing * 0.08],
-        spine: [0.08, swing * 0.2, -swing * 0.06],
-        spine2: [0.06, swing * 0.28, -swing * 0.08],
-        neck: [-0.08, -swing * 0.18, 0],
-        leftArm: [-0.15, -0.35 + swing * 0.3, -0.18 + phase * 0.32],
-        leftForeArm: [-0.35, -0.45, 0.2],
-        rightArm: [0.1, 0.35 + swing * 0.3, 0.2 + (1 - phase) * 0.25],
-        rightForeArm: [-0.32, 0.45, -0.2],
-        leftUpLeg: [-0.16, -0.08, 0.1],
-        leftLeg: [0.22, 0, 0],
-        // Right leg swings back then snaps forward!
-        rightUpLeg: [0.65 - phase * 1.68, -0.12, -0.14],
-        rightLeg: [Math.max(0.06, (1 - phase) * 1.18), 0, 0],
-        rightFoot: [0.22, 0, 0],
+        hips: [0.04 - swing * 0.05, -swing * 0.30, swing * 0.06],
+        spine: [0.06, swing * 0.16, -swing * 0.04],
+        spine2: [0.05, swing * 0.22, -swing * 0.05],
+        neck: [-0.06, -swing * 0.14, 0],
+        // Contralateral sagittal arm balance (left arm swings forward as right leg winds back, vice versa)
+        leftArm: [swing * 0.55 - 0.08, -0.06, -0.44 - Math.max(0, -swing) * 0.18],
+        leftForeArm: [-0.42 - Math.max(0, -swing) * 0.24, -0.08, 0.06],
+        rightArm: [-swing * 0.45 + 0.06, 0.06, 0.46 + Math.max(0, swing) * 0.18],
+        rightForeArm: [-0.36 - Math.max(0, swing) * 0.22, 0.08, -0.06],
+        leftUpLeg: [-0.14, -0.06, 0.08],
+        leftLeg: [0.20, 0, 0],
+        rightUpLeg: [0.62 - phase * 1.62, -0.08, -0.10],
+        rightLeg: [Math.max(0.06, (1 - phase) * 1.16), 0, 0],
+        rightFoot: [0.18, 0, 0],
       },
-      -0.025 + Math.abs(swing) * 0.015
+      -0.02 + Math.abs(swing) * 0.012
     );
   }
 }

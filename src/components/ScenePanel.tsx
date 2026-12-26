@@ -26,8 +26,17 @@ interface ScenePanelProps {
 const GARMENTS: Array<{ id: GarmentType; label: string; desc: string }> = [
   { id: 'soccer-jersey', label: 'Soccer Jersey', desc: 'Tapered athletic cut' },
   { id: 'crew-tshirt', label: 'Crewneck Tee', desc: 'Heavyweight boxy fit' },
+  { id: 'polo-shirt', label: 'Polo Shirt', desc: 'Folded collar + placket' },
   { id: 'long-sleeve', label: 'Long-Sleeve Kit', desc: 'Fitted sleeves + cuffs' },
   { id: 'tank-top', label: 'Athletic Tank', desc: 'Sleeveless scoop cut' },
+  { id: 'gamis', label: 'Gamis', desc: 'Modest maxi pleated robe' },
+  { id: 'dress', label: 'A-Line Dress', desc: 'Midi flared skirt cut' },
+  { id: 'princess-dress', label: 'Princess Dress', desc: 'Ballgown + puffed sleeves' },
+  { id: 'doom-robe', label: 'Doctor Doom Robe', desc: 'Tunic + hood + full cape' },
+  { id: 'f4-jacket', label: 'Fantastic Four', desc: 'Structured hero zip jacket' },
+  { id: 'mha-jacket', label: 'Boku no Hero', desc: 'U.A. / hero track jacket' },
+  { id: 'akatsuki-robe', label: 'Akatsuki Robe', desc: 'High collar + flared cloak' },
+  { id: 'shino-jacket', label: 'Aburame Shino', desc: 'Tall collar hooded coat' },
 ];
 
 const FABRICS: Array<{ id: FabricType; label: string }> = [
@@ -191,7 +200,7 @@ export function ScenePanel({
         </div>
 
         <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Watertight 2-manifold cloth · 28 bone-fitted capsules · analytic triangle-capsule contact (
+          Watertight 2-manifold cloth · 43 bone-fitted capsules · analytic triangle-capsule contact (
           {scene.clothSim.solver === 'nedo-webgpu' ? 'NeDO WebGPU' : 'XPBD-NeDO CPU'}).{' '}
           <a
             href="https://github.com/scottstts/NeDO-Web-Sim"
@@ -421,17 +430,19 @@ export function ScenePanel({
         <div className="section-header">
           <span className="section-title">Collar Style</span>
         </div>
-        <div className="segmented" style={{ width: '100%' }}>
+        <div className="segmented" style={{ width: '100%', flexWrap: 'wrap' }}>
           {([
             { id: 'crew', label: 'Crew' },
             { id: 'v-neck', label: 'V-Neck' },
             { id: 'mandarin', label: 'Mandarin' },
+            { id: 'polo', label: 'Polo' },
+            { id: 'high-collar', label: 'High' },
           ] as Array<{ id: CollarStyle; label: string }>).map((c) => (
             <button
               key={c.id}
               id={`btn-collar-${c.id}`}
               className={`segmented-btn ${scene.collar === c.id ? 'active' : ''}`}
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 44 }}
               onClick={() => onUpdateScene({ collar: c.id })}
             >
               {c.label}

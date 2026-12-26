@@ -9,11 +9,11 @@ import { CANVAS_SIZE } from '../types/studio';
 import type { CollarStyle, GarmentType, MannequinMode, MannequinModel } from '../types/studio';
 import {
   ARM_REST_DROOP_RAD,
-  GARMENT_CENTER_Y,
   LONG_ARM_REST_DROOP_RAD,
   buildFullKitExtras,
   buildMannequinMesh,
   createMannequinSkeleton,
+  garmentYShift,
 } from './mannequinRig';
 import type { MannequinBones } from './mannequinRig';
 import { loadMintMannequinAsset, buildMintSkinnedMannequin } from './mintMannequin';
@@ -22,12 +22,26 @@ import { paintUnifiedGarmentWeights } from './skinWeights';
 
 /** Shared watertight 2-manifold garment topology constants (~1.6-2.0cm isotropic triangles). */
 const TORSO_SEG_U = 32; // must be even so centerline & snapped neck columns match exactly
-const TORSO_SEG_V = 36;
-const ARMPIT_IV = 26; // tArmpit = 26/36 = 0.722 -> world y ≈ 1.27m athletic armhole base
-const N_ARM = TORSO_SEG_V - ARMPIT_IV; // 10 segments up front & down back of armhole
+const N_ARM = 10; // segments up front & down back of armhole
 const SHOULDER_ROWS = 7; // 6 quad strips from front top edge -> shoulder ridge -> back top edge
 const SLEEVE_SEG_AROUND = N_ARM + (SHOULDER_ROWS - 1) + N_ARM; // 26 exact 1:1 welded perimeter vertices!
 const SHOULDER_DOME_HEIGHT = 0.005;
+
+function verticalGridMetrics(metrics: (typeof GARMENT_METRICS)['soccer-jersey']): {
+  segV: number;
+  armpitIv: number;
+  tArmpit: number;
+} {
+  const segV = metrics.torsoHeight > 0.88 ? 52 : 36;
+  const armpitIv = segV - N_ARM;
+  const tArmpit = Math.max(0.62, 1 - 0.19 / metrics.torsoHeight);
+  return { segV, armpitIv, tArmpit };
+}
+
+function rowT(iv: number, segV: number, armpitIv: number, tArmpit: number): number {
+  if (iv <= armpitIv) return (iv / Math.max(1, armpitIv)) * tArmpit;
+  return tArmpit + ((iv - armpitIv) / Math.max(1, segV - armpitIv)) * (1 - tArmpit);
+}
 
 /** Convert canonical 2048px UV coords (top-left origin) to Three.js UV (bottom-left origin). */
 function toUV(px: number, py: number): [number, number] {
@@ -68,8 +82,17 @@ function clothRipple(sn: number, t: number, isFront: boolean): number {
   return wave1 + wave2 + waistFold;
 }
 
-/** Anatomical human spine S-curve Z offset matching measured Mint.gg centerline across t ∈ [0..1]. */
-function spineCenterZ(t: number): number {
+/** Anatomical human spine S-curve Z offset matching measured Mint.gg centerline across world Y. */
+function spineCenterZ(t: number, torsoHeight: number): number {
+  if (torsoHeight > 0.85) {
+    // Keep spine curve anchored to physical torso heights (hip ~0.94, upper back ~1.40) and neutral below hips
+    const worldY = 1.50 - torsoHeight * (1 - t);
+    const ty = Math.max(0, Math.min(1, (worldY - 0.82) / 0.68));
+    const lumbar = Math.exp(-Math.pow((ty - 0.36) * 3.0, 2)) * 0.022;
+    const upperBack = -Math.pow(Math.max(0, (ty - 0.50) / 0.50), 1.35) * 0.036;
+    const belowHipFade = worldY < 0.88 ? Math.max(0, (worldY - 0.45) / 0.43) : 1;
+    return (lumbar + upperBack) * belowHipFade;
+  }
   const lumbar = Math.exp(-Math.pow((t - 0.36) * 3.0, 2)) * 0.022;
   const upperBack = -Math.pow(Math.max(0, (t - 0.50) / 0.50), 1.35) * 0.036;
   return lumbar + upperBack;
@@ -87,6 +110,7 @@ function evalTorsoPoint(
   t: number,
   isFront: boolean
 ): THREE.Vector3 {
+  const { tArmpit } = verticalGridMetrics(metrics);
   const maxW = Math.max(metrics.halfWidthHem, metrics.halfWidthChest, metrics.halfWidthShoulder);
   const hw = torsoHalfWidthAt(metrics, t) * maxW;
   const x = sn * hw;
@@ -98,33 +122,60 @@ function evalTorsoPoint(
       ? Math.pow((Math.abs(sn) - neckHalf) / Math.max(0.01, 1 - neckHalf), 1.25) * metrics.shoulderDrop
       : 0;
   const outerBevel = Math.pow(Math.max(0, Math.abs(sn) - 0.78) / 0.22, 2.0) * 0.008;
-  const neckDrop = neckDropFraction(sn, isFront, collar, neckHalf) * metrics.torsoHeight;
-  const yTop = metrics.torsoHeight * 0.5 - shoulderSlope - outerBevel - neckDrop;
-  const y = yHem + (yTop - yHem) * t;
+  const refTorsoH = Math.min(metrics.torsoHeight, 0.70);
+  const neckDrop = neckDropFraction(sn, isFront, collar, neckHalf) * refTorsoH;
+  const yTopNoNeck = metrics.torsoHeight * 0.5 - shoulderSlope - outerBevel;
+  const y = yHem + (yTopNoNeck - yHem) * t - neckDrop * Math.pow(t, 2.5);
 
   // Rounded superellipse cross-section closing to z = spineCenterZ(t) at |sn| = 1 below armpit
   const sideRounded = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(sn), 2.3)), 0.52);
 
   let depthBase: number;
+  const worldY = 1.50 - metrics.torsoHeight * (1 - t);
+  const isLong = metrics.torsoHeight > 0.85;
+  const ty = isLong ? Math.max(0, Math.min(1, (worldY - 0.82) / 0.68)) : t;
+  const tWaist = isLong ? Math.max(0.28, Math.min(0.76, 1 - (1.50 - 1.08) / metrics.torsoHeight)) : 0.34;
+
   if (isFront) {
-    const chestPeak = Math.exp(-Math.pow((t - 0.68) * 2.1, 2));
-    depthBase =
-      metrics.frontDepthHem * (1 - t) +
-      metrics.frontDepthChest * t * (0.80 + 0.26 * chestPeak);
-    depthBase *= 1 - 0.18 * Math.pow(Math.max(0, (t - 0.78) / 0.22), 1.45);
+    const chestPeak = Math.exp(-Math.pow((ty - 0.68) * 2.1, 2));
+    if (isLong && t < tWaist) {
+      const flareK = Math.pow(1 - t / Math.max(0.01, tWaist), 1.25);
+      const waistD = metrics.frontDepthChest * 0.88;
+      depthBase = waistD + (metrics.frontDepthHem - waistD) * flareK;
+    } else {
+      depthBase =
+        metrics.frontDepthHem * (1 - ty) +
+        metrics.frontDepthChest * ty * (0.80 + 0.26 * chestPeak);
+      if (isLong) depthBase = metrics.frontDepthChest * (0.86 + 0.16 * chestPeak);
+      depthBase *= 1 - 0.18 * Math.pow(Math.max(0, (ty - 0.78) / 0.22), 1.45);
+    }
   } else {
-    const backPeak = Math.exp(-Math.pow((t - 0.72) * 2.1, 2));
-    const lumbarScoop = Math.exp(-Math.pow((t - 0.34) * 3.0, 2)) * 0.008;
-    depthBase =
-      metrics.backDepthHem * (1 - t) +
-      metrics.backDepthChest * t * (0.82 + 0.24 * backPeak) -
-      lumbarScoop;
-    depthBase *= 1 - 0.10 * Math.pow(Math.max(0, (t - 0.80) / 0.20), 1.45);
+    const backPeak = Math.exp(-Math.pow((ty - 0.72) * 2.1, 2));
+    const lumbarScoop = Math.exp(-Math.pow((ty - 0.34) * 3.0, 2)) * 0.008;
+    if (isLong && t < tWaist) {
+      const flareK = Math.pow(1 - t / Math.max(0.01, tWaist), 1.25);
+      const waistD = metrics.backDepthChest * 0.90;
+      depthBase = waistD + (metrics.backDepthHem - waistD) * flareK;
+    } else {
+      depthBase =
+        metrics.backDepthHem * (1 - ty) +
+        metrics.backDepthChest * ty * (0.82 + 0.24 * backPeak) -
+        lumbarScoop;
+      if (isLong) depthBase = metrics.backDepthChest * (0.88 + 0.14 * backPeak) - lumbarScoop * 0.5;
+      depthBase *= 1 - 0.10 * Math.pow(Math.max(0, (ty - 0.80) / 0.20), 1.45);
+    }
+  }
+
+  // Soft circumferential pleats for dresses, gamis, ballgowns & robes (strictly 0 at |sn|=1!)
+  let pleatOffset = 0;
+  if (metrics.skirtPleats && t < tWaist) {
+    const flareT = Math.pow(1 - t / Math.max(0.01, tWaist), 1.15);
+    const amp = metrics.skirtPleats >= 10 ? 0.022 : 0.012;
+    pleatOffset = Math.sin(sn * Math.PI * (metrics.skirtPleats * 0.5) + (isFront ? 0 : 0.6)) * amp * flareT * (1 - sn * sn);
   }
 
   // Real armhole opening above tArmpit: strictly 0 below armpit for watertight side seams,
   // opening cleanly to front=+armOpen / back=-armOpen at |sn|=1 above armpit!
-  const tArmpit = ARMPIT_IV / TORSO_SEG_V;
   let armOpen = 0;
   if (t > tArmpit) {
     const uArm = (t - tArmpit) / Math.max(1e-4, 1 - tArmpit);
@@ -133,10 +184,10 @@ function evalTorsoPoint(
   }
 
   // Tight tailored athletic ease (1.03 at hem -> 1.01 at shoulders) before exact bodyField shrink-wrap!
-  const clearance = 1.03 - t * 0.02;
-  const centerZ = spineCenterZ(t);
+  const clearance = isLong && t < tWaist ? 1.0 : 1.03 - ty * 0.02;
+  const centerZ = spineCenterZ(t, metrics.torsoHeight);
   const ripple = clothRipple(sn, t, isFront) * (0.35 + 0.65 * sideRounded);
-  const depthZ = depthBase * clearance * sideRounded + armOpen * Math.pow(Math.abs(sn), 2.4) + ripple;
+  const depthZ = depthBase * clearance * sideRounded + armOpen * Math.pow(Math.abs(sn), 2.4) + ripple + pleatOffset;
   const z = (isFront ? 1 : -1) * depthZ + centerZ;
   return new THREE.Vector3(x, y, z);
 }
@@ -159,41 +210,42 @@ function evalShoulderPoint(
 
 /**
  * Returns the exact 26-vertex cyclic armhole perimeter loop (in local torso space)
- * matching Front outer edge (iv=ARMPIT_IV..TORSO_SEG_V), Shoulder outer edge (r=1..SHOULDER_ROWS-2),
- * and Back outer edge (iv=TORSO_SEG_V..ARMPIT_IV+1) to 0.0000mm for 1:1 2-manifold welding!
+ * matching Front outer edge (iv=armpitIv..segV), Shoulder outer edge (r=1..SHOULDER_ROWS-2),
+ * and Back outer edge (iv=segV..armpitIv+1) to 0.0000mm for 1:1 2-manifold welding!
  */
 function evalArmholeLoop(
   metrics: (typeof GARMENT_METRICS)['soccer-jersey'],
   collar: CollarStyle,
   side: -1 | 1
 ): THREE.Vector3[] {
+  const { segV, armpitIv, tArmpit } = verticalGridMetrics(metrics);
   const loop: THREE.Vector3[] = [];
-  // 1. Front armhole edge going UP from underarm pit (iv=ARMPIT_IV) to front shoulder corner (iv=TORSO_SEG_V)
-  for (let iv = ARMPIT_IV; iv <= TORSO_SEG_V; iv++) {
-    loop.push(evalTorsoPoint(metrics, collar, side, iv / TORSO_SEG_V, true));
+  // 1. Front armhole edge going UP from underarm pit (iv=armpitIv) to front shoulder corner (iv=segV)
+  for (let iv = armpitIv; iv <= segV; iv++) {
+    loop.push(evalTorsoPoint(metrics, collar, side, rowT(iv, segV, armpitIv, tArmpit), true));
   }
   // 2. Shoulder cap outer edge going front -> ridge -> back (excluding endpoints already in Front/Back)
   for (let r = 1; r < SHOULDER_ROWS - 1; r++) {
     const f = r / (SHOULDER_ROWS - 1);
     loop.push(evalShoulderPoint(metrics, collar, side, 1.0, f));
   }
-  // 3. Back armhole edge going DOWN from back shoulder corner (iv=TORSO_SEG_V) to just above underarm pit
-  for (let iv = TORSO_SEG_V; iv >= ARMPIT_IV + 1; iv--) {
-    loop.push(evalTorsoPoint(metrics, collar, side, iv / TORSO_SEG_V, false));
+  // 3. Back armhole edge going DOWN from back shoulder corner (iv=segV) to just above underarm pit
+  for (let iv = segV; iv >= armpitIv + 1; iv--) {
+    loop.push(evalTorsoPoint(metrics, collar, side, rowT(iv, segV, armpitIv, tArmpit), false));
   }
   return loop;
 }
 
-/** Builds Front or Back torso panel (32×36 grid) with isotropic alternating diagonals! */
+/** Builds Front or Back torso panel (32×segV grid) with isotropic alternating diagonals! */
 function buildTorsoPanel(
   garment: GarmentType,
   collar: CollarStyle,
   isFront: boolean
 ): THREE.BufferGeometry {
   const metrics = GARMENT_METRICS[garment];
+  const { segV, armpitIv, tArmpit } = verticalGridMetrics(metrics);
   const rect = isFront ? UV_RECTS.front : UV_RECTS.back;
   const segU = TORSO_SEG_U;
-  const segV = TORSO_SEG_V;
 
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -201,7 +253,7 @@ function buildTorsoPanel(
   const maxW = Math.max(metrics.halfWidthHem, metrics.halfWidthChest, metrics.halfWidthShoulder);
 
   for (let iv = 0; iv <= segV; iv++) {
-    const t = iv / segV;
+    const t = rowT(iv, segV, armpitIv, tArmpit);
     for (let iu = 0; iu <= segU; iu++) {
       const s = iu / segU;
       const sn = isFront ? -1 + 2 * s : 1 - 2 * s;
@@ -292,7 +344,7 @@ function buildShoulderCapAndSeams(garment: GarmentType, collar: CollarStyle): TH
   return geo;
 }
 
-/** High-resolution seamless ribbed collar band hugging the exact neckline curve (slave-conformed!). */
+/** High-resolution seamless collar band supporting crew, v-neck, mandarin, turned-down polo, and tall flared high-collar! */
 function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.BufferGeometry {
   const metrics = GARMENT_METRICS[garment];
   const { neckHalf } = snappedNeckInfo(metrics);
@@ -336,7 +388,15 @@ function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.Buffe
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const collarH = collar === 'mandarin' ? 0.032 : metrics.collarThickness * 1.85;
+  const heightScale = metrics.collarHeightScale ?? 1.0;
+  const flareOut = metrics.collarFlareOut ?? 0;
+  const isTurnDownPolo = collar === 'polo';
+  const isTallCollar = collar === 'high-collar' || heightScale >= 2.2;
+  const collarH = isTallCollar
+    ? Math.max(0.044, 0.020 * heightScale)
+    : collar === 'mandarin'
+    ? 0.032
+    : metrics.collarThickness * 1.85;
   const collarThick = metrics.collarThickness * 0.65;
 
   for (let i = 0; i <= segLoop; i++) {
@@ -346,12 +406,43 @@ function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.Buffe
     const rNext = radials[(idx + 1) % segLoop];
     const radial = radials[idx].clone().add(rPrev).add(rNext).normalize();
     const up = new THREE.Vector3(0, 1, 0);
+    // Front notch opening for polo turn-down collar & zippered tall collars
+    const frontFactor = Math.max(0, radial.z);
+    const frontOpen = (isTurnDownPolo || (isTallCollar && metrics.hasPlacket)) && frontFactor > 0.88
+      ? (frontFactor - 0.88) / 0.12
+      : 0;
 
     for (let j = 0; j <= segProfile; j++) {
-      const ang = (j / segProfile) * Math.PI * 2;
-      const rRad = Math.cos(ang) * collarThick;
-      const rUp = Math.sin(ang) * collarH * 0.5 + collarH * 0.10 - 0.003;
-      const rib = Math.sin((i / segLoop) * Math.PI * 2 * 56) * 0.0003;
+      const jt = j / segProfile;
+      let rRad = 0;
+      let rUp = 0;
+
+      if (isTurnDownPolo) {
+        // Sharp folded polo point-collar: inner stand (0..0.38) rising 2.6cm, outer flap (0.38..1.0) turning down/out
+        if (jt < 0.38) {
+          const s = jt / 0.38;
+          rUp = s * 0.026 * (1 - frontOpen * 0.65) - 0.008;
+          rRad = 0.002 + s * 0.004;
+        } else {
+          const s = (jt - 0.38) / 0.62;
+          rUp = (0.026 - s * 0.052) * (1 - frontOpen * 0.65);
+          rRad = 0.006 + s * (0.026 + flareOut * 0.4);
+        }
+      } else if (isTallCollar) {
+        // Structured tall standing collar (Akatsuki / Shino / Hero jackets) with seated base closing neck gap
+        const loopSide = jt < 0.5 ? jt * 2 : (1 - jt) * 2; // 0 at base -> 1 at top rim -> 0 at base outer
+        const isOuter = jt >= 0.5;
+        const thick = isOuter ? 0.007 : -0.001;
+        const dip = 1 - frontOpen * 0.30;
+        rUp = loopSide * collarH * dip - 0.012;
+        rRad = thick + loopSide * loopSide * flareOut;
+      } else {
+        const ang = jt * Math.PI * 2;
+        rRad = Math.cos(ang) * collarThick;
+        rUp = Math.sin(ang) * collarH * 0.5 + collarH * 0.10 - 0.003;
+      }
+
+      const rib = isTallCollar || isTurnDownPolo ? 0 : Math.sin((i / segLoop) * Math.PI * 2 * 56) * 0.0003;
       const pt = curr
         .clone()
         .addScaledVector(radial, rRad + rib)
@@ -359,7 +450,14 @@ function buildCollarBand(garment: GarmentType, collar: CollarStyle): THREE.Buffe
       positions.push(pt.x, pt.y, pt.z);
 
       const uPx = rect.x + (i / segLoop) * rect.w;
-      const vPx = rect.y + (0.5 - Math.sin(ang) * 0.44) * rect.h;
+      const vNorm = isTallCollar
+        ? jt < 0.5
+          ? 0.54 + (0.5 - jt) * 0.84
+          : 0.06 + (jt - 0.5) * 0.84
+        : isTurnDownPolo
+        ? 0.5 - (jt < 0.5 ? jt : 1 - jt) * 0.88
+        : 0.5 - Math.sin(jt * Math.PI * 2) * 0.44;
+      const vPx = rect.y + Math.max(0.04, Math.min(0.96, vNorm)) * rect.h;
       const [u, v] = toUV(uPx, vPx);
       uvs.push(u, v);
     }
@@ -413,11 +511,12 @@ function buildSleeve(
   loopCenter.divideScalar(armLoop.length);
 
   // Coaxial with updated skeleton arm joint world pivot (±0.182, 1.410, -0.046) -> elbow z=-0.040
+  const yShift = garmentYShift(metrics.torsoHeight);
   const droop = metrics.isLongSleeve ? LONG_ARM_REST_DROOP_RAD : ARM_REST_DROOP_RAD;
   const armDirX = side * Math.cos(droop);
   const armDirY = -Math.sin(droop);
   const boneX = side * 0.182;
-  const boneY = 1.410 - GARMENT_CENTER_Y;
+  const boneY = 1.410 - yShift;
   const boneZ = -0.046;
 
   const p0 = loopCenter.clone();
@@ -472,14 +571,17 @@ function buildSleeve(
   });
 
   const endFrame = frameAt(1);
+  const cuffFlare = metrics.sleeveFlare ?? 0;
+  const endRy = metrics.sleeveRadiusEnd + cuffFlare * 0.45;
+  const endRz = metrics.sleeveRadiusEnd * 0.96 + cuffFlare * 0.45;
   const cuffPts: THREE.Vector3[] = [];
   for (let ia = 0; ia < segAround; ia++) {
     const th = cuffAngles[ia];
     cuffPts.push(
       endFrame.center
         .clone()
-        .addScaledVector(endFrame.topDir, Math.cos(th) * metrics.sleeveRadiusEnd)
-        .addScaledVector(endFrame.frontDir, Math.sin(th) * metrics.sleeveRadiusEnd * 0.96)
+        .addScaledVector(endFrame.topDir, Math.cos(th) * endRy)
+        .addScaledVector(endFrame.frontDir, Math.sin(th) * endRz)
     );
   }
 
@@ -487,6 +589,7 @@ function buildSleeve(
   const uvs: number[] = [];
   const indices: number[] = [];
   const ringCenters: THREE.Vector3[] = [];
+  const sleevePuff = metrics.sleevePuff ?? 0;
 
   for (let il = 0; il <= segLen; il++) {
     const t = il / segLen;
@@ -506,8 +609,10 @@ function buildSleeve(
           .multiplyScalar(Math.cos(th))
           .addScaledVector(frontDir, Math.sin(th))
           .normalize();
-        // Gentle convex bow over the outer deltoid cap (cos(th) > 0), tiny bow under armpit so meridians stay 100% monotonic!
-        const deltoidBow = Math.sin(t * Math.PI) * (0.004 + 0.014 * Math.max(0, Math.cos(th)));
+        // Gentle convex bow over the outer deltoid cap + optional royal sleeve puff for princess dress
+        const puffBump = sleevePuff > 0 ? Math.sin(Math.pow(t, 0.72) * Math.PI) * sleevePuff * (0.55 + 0.45 * Math.max(0, Math.cos(th))) : 0;
+        const flareDrape = cuffFlare > 0 ? Math.pow(t, 1.4) * cuffFlare * 0.35 * Math.max(0, -Math.cos(th)) : 0;
+        const deltoidBow = Math.sin(t * Math.PI) * (0.004 + 0.014 * Math.max(0, Math.cos(th))) + puffBump + flareDrape;
         pt = armLoop[idxLoop].clone().lerp(cuffPts[idxLoop], t).addScaledVector(outDir, deltoidBow);
       }
       positions.push(pt.x, pt.y, pt.z);
@@ -569,9 +674,9 @@ function buildSleeve(
   sleeveGeo.setIndex(indices);
   sleeveGeo.computeVertexNormals();
 
-  // Cuff trim band mapped to UV_RECTS.cuffs (driven as live slave ring in NeDOClothController!)
+  // Cuff trim band mapped to UV_RECTS.cuffs (exact sleeve-cone evaluation -> zero jagged Z-fighting!)
   const cuffRect = UV_RECTS.cuffs;
-  const cuffBandLen = metrics.isLongSleeve ? 0.042 : 0.020;
+  const cuffBandLen = metrics.isLongSleeve ? 0.036 : Math.min(0.020, metrics.sleeveLength * 0.14);
   const cuffPos: number[] = [];
   const cuffUV: number[] = [];
   const cuffIdx: number[] = [];
@@ -579,18 +684,25 @@ function buildSleeve(
 
   for (let il = 0; il <= bandSegs; il++) {
     const bt = il / bandSegs;
-    const bulge = Math.sin(bt * Math.PI) * 0.0020 + 0.0014;
-    const offset = -cuffBandLen * (1 - bt);
-    const ry = metrics.sleeveRadiusEnd + bulge;
-    const rz = metrics.sleeveRadiusEnd * 0.96 + bulge;
+    const t = Math.max(0.05, 1 - (cuffBandLen / Math.max(0.08, metrics.sleeveLength)) * (1 - bt));
+    const { topDir, frontDir } = frameAt(t);
+    const bulge = Math.sin(bt * Math.PI) * 0.0024 + 0.0038;
 
     for (let ia = 0; ia <= segAround; ia++) {
-      const theta = cuffAngles[ia % segAround];
-      const pt = endFrame.center
+      const idxLoop = ia % segAround;
+      const th = cuffAngles[idxLoop];
+      const outDir = topDir
         .clone()
-        .addScaledVector(endFrame.tangent, offset)
-        .addScaledVector(endFrame.topDir, Math.cos(theta) * ry)
-        .addScaledVector(endFrame.frontDir, Math.sin(theta) * rz);
+        .multiplyScalar(Math.cos(th))
+        .addScaledVector(frontDir, Math.sin(th))
+        .normalize();
+      const puffBump = sleevePuff > 0 ? Math.sin(Math.pow(t, 0.72) * Math.PI) * sleevePuff * (0.55 + 0.45 * Math.max(0, Math.cos(th))) : 0;
+      const flareDrape = cuffFlare > 0 ? Math.pow(t, 1.4) * cuffFlare * 0.35 * Math.max(0, -Math.cos(th)) : 0;
+      const deltoidBow = Math.sin(t * Math.PI) * (0.004 + 0.014 * Math.max(0, Math.cos(th))) + puffBump + flareDrape;
+      const pt = armLoop[idxLoop]
+        .clone()
+        .lerp(cuffPts[idxLoop], t)
+        .addScaledVector(outDir, deltoidBow + bulge);
       cuffPos.push(pt.x, pt.y, pt.z);
       const s = ia / segAround;
       const uPx = cuffRect.x + s * cuffRect.w;
@@ -672,6 +784,267 @@ function buildBottomHem(garment: GarmentType, collar: CollarStyle): THREE.Buffer
     const a = i * 3;
     indices.push(a, a + 1, a + 4, a, a + 4, a + 3);
     indices.push(a + 1, a + 2, a + 5, a + 1, a + 5, a + 4);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Center-front placket or zippered storm flap (proud of front torso, outside 2-manifold cloth sim). */
+function buildFrontPlacket(garment: GarmentType, collar: CollarStyle): THREE.BufferGeometry {
+  const metrics = GARMENT_METRICS[garment];
+  const isPolo = collar === 'polo' || garment === 'polo-shirt';
+  const tStart = isPolo ? 0.68 : 0.04;
+  const tEnd = 1.0;
+  const segV = isPolo ? 10 : 22;
+  const halfW = isPolo ? 0.018 : 0.012;
+  const proud = isPolo ? 0.0055 : 0.0050;
+  const maxW = Math.max(metrics.halfWidthHem, metrics.halfWidthChest, metrics.halfWidthShoulder);
+  const rect = UV_RECTS.front;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  // 4-point cross-section (left base -> left top -> right top -> right base) for crisp beveled strip
+  for (let iv = 0; iv <= segV; iv++) {
+    const t = tStart + (iv / segV) * (tEnd - tStart);
+    const hw = Math.max(0.05, torsoHalfWidthAt(metrics, t) * maxW);
+    const snEdge = Math.min(0.18, halfW / hw);
+    const pL = evalTorsoPoint(metrics, collar, -snEdge, t, true);
+    const pC = evalTorsoPoint(metrics, collar, 0, t, true);
+    const pR = evalTorsoPoint(metrics, collar, snEdge, t, true);
+    const pts: Array<[number, number, number]> = [
+      [pL.x, pL.y, pL.z + 0.0008],
+      [pL.x * 0.88, pL.y, pC.z + proud],
+      [pR.x * 0.88, pR.y, pC.z + proud],
+      [pR.x, pR.y, pR.z + 0.0008],
+    ];
+    const vPx = rect.y + (1 - t) * rect.h;
+    const uOffsets = [-snEdge, -snEdge * 0.5, snEdge * 0.5, snEdge];
+    for (let k = 0; k < 4; k++) {
+      positions.push(pts[k][0], pts[k][1], pts[k][2]);
+      const uPx = rect.x + (0.5 + uOffsets[k] * 0.5) * rect.w;
+      const [u, v] = toUV(uPx, Math.max(rect.y + 4, Math.min(rect.y + rect.h - 4, vPx)));
+      uvs.push(u, v);
+    }
+  }
+  for (let iv = 0; iv < segV; iv++) {
+    const r0 = iv * 4;
+    const r1 = (iv + 1) * 4;
+    for (let k = 0; k < 3; k++) {
+      indices.push(r0 + k, r0 + k + 1, r1 + k + 1, r0 + k, r1 + k + 1, r1 + k);
+    }
+  }
+
+  // Subtle top/bottom end caps and decorative polo buttons / jacket pull tab
+  const buttonTs = isPolo ? [0.80, 0.89] : [0.95];
+  const buttonRad = isPolo ? 0.0055 : 0.0045;
+  const buttonSeg = 8;
+  for (const bt of buttonTs) {
+    const bp = evalTorsoPoint(metrics, collar, 0, bt, true);
+    const cz = bp.z + proud + 0.0022;
+    const baseIdx = positions.length / 3;
+    const [bu, bv] = toUV(rect.x + rect.w * 0.5, rect.y + (1 - bt) * rect.h);
+    positions.push(bp.x, bp.y, cz + 0.0008);
+    uvs.push(bu, bv);
+    for (let s = 0; s <= buttonSeg; s++) {
+      const a = (s / buttonSeg) * Math.PI * 2;
+      positions.push(bp.x + Math.cos(a) * buttonRad, bp.y + Math.sin(a) * buttonRad, cz - 0.0006);
+      uvs.push(bu, bv);
+    }
+    for (let s = 0; s < buttonSeg; s++) {
+      indices.push(baseIdx, baseIdx + 1 + s, baseIdx + 2 + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Thickened volumetric cowl hood draping over head & shoulders (local torso space).
+ * Styled for Doctor Doom robe; sits outside PRIMARY_SIM_PANELS so cloth stays 2-manifold.
+ */
+function buildCowlHood(garment: GarmentType): THREE.BufferGeometry {
+  const metrics = GARMENT_METRICS[garment];
+  const yShift = garmentYShift(metrics.torsoHeight);
+  const segU = 28; // front-left rim -> back crown -> front-right rim
+  const segV = 18; // base neck/shoulder drape -> crown arch -> brow overhang
+  const thick = 0.0065;
+  const rect = UV_RECTS.back;
+
+  const evalHood = (u: number, v: number): THREE.Vector3 => {
+    // u in [-1..1]: 0 at rear spine, ±1 at front face rim
+    const ang = u * Math.PI * 0.64; // sweeps ~230° around head leaving clear face window
+    // v in [0..1]: 0 at draped shoulder cowl base (y≈1.45), 1 at upper brow overhang (y≈1.79)
+    const worldY =
+      1.455 +
+      Math.pow(v, 0.85) * 0.345 +
+      Math.sin(Math.PI * (1 - Math.abs(u))) * v * 0.025;
+    const crownTaper = Math.cos(Math.max(0, (v - 0.25) / 0.75) * Math.PI * 0.44);
+    const cowlFlare = Math.pow(1 - v, 1.8) * 0.068;
+    const rx = 0.132 * (0.48 + 0.56 * Math.max(0.28, crownTaper)) + cowlFlare;
+    const rz = 0.140 * (0.56 + 0.48 * Math.max(0.32, crownTaper)) + cowlFlare * 0.75;
+    const centerZ = -0.022 + Math.pow(v, 1.6) * 0.026; // leans slightly forward at brow
+    const x = Math.sin(ang) * rx;
+    // ang=0 -> -Z (back of head), |ang|>PI/2 -> +Z (sides & front face rim)
+    const zBase = -Math.cos(ang) * rz;
+    const browPush = v > 0.62 ? Math.pow((v - 0.62) / 0.38, 1.4) * (0.048 + 0.014 * Math.cos(ang)) : 0;
+    const faceDrape = Math.abs(u) > 0.82 ? Math.sin(v * Math.PI) * 0.010 : 0;
+    const z = centerZ + zBase + browPush + faceDrape;
+    return new THREE.Vector3(x, worldY - yShift, z);
+  };
+
+  // Build thickened outer + inner surface in one BufferGeometry
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const rowStride = segU + 1;
+  const layerVerts = (segV + 1) * rowStride;
+
+  for (let layer = 0; layer < 2; layer++) {
+    const sign = layer === 0 ? 1 : -1;
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = iv / segV;
+      for (let iu = 0; iu <= segU; iu++) {
+        const s = iu / segU;
+        const u = -1 + 2 * s;
+        const p = evalHood(u, v);
+        // Outward normal approximation from head center
+        const cx = 0;
+        const cy = 1.62 - yShift;
+        const cz = -0.015;
+        const n = new THREE.Vector3(p.x - cx, (p.y - cy) * 0.65, p.z - cz).normalize();
+        const off = sign > 0 ? thick * 0.5 : -thick * 0.5;
+        positions.push(p.x + n.x * off, p.y + n.y * off, p.z + n.z * off);
+        const [uvU, uvV] = toUV(rect.x + 120 + s * (rect.w - 240), rect.y + 80 + (1 - v) * 260);
+        uvs.push(uvU, uvV);
+      }
+    }
+    for (let iv = 0; iv < segV; iv++) {
+      for (let iu = 0; iu < segU; iu++) {
+        const a = layer * layerVerts + iv * rowStride + iu;
+        const b = a + 1;
+        const c = a + rowStride;
+        const d = c + 1;
+        if (layer === 0) indices.push(a, c, d, a, d, b);
+        else indices.push(a, d, c, a, b, d);
+      }
+    }
+  }
+
+  // Stitch front rim (iu=0 and iu=segU) and brow edge (iv=segV) so hood reads solid & volumetric
+  for (let iv = 0; iv < segV; iv++) {
+    for (const iu of [0, segU]) {
+      const o0 = iv * rowStride + iu;
+      const o1 = (iv + 1) * rowStride + iu;
+      const i0 = layerVerts + o0;
+      const i1 = layerVerts + o1;
+      if (iu === 0) indices.push(o0, i0, i1, o0, i1, o1);
+      else indices.push(o0, i1, i0, o0, o1, i1);
+    }
+  }
+  for (let iu = 0; iu < segU; iu++) {
+    const o0 = segV * rowStride + iu;
+    const o1 = o0 + 1;
+    const i0 = layerVerts + o0;
+    const i1 = layerVerts + o1;
+    indices.push(o0, o1, i1, o0, i1, i0);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sweeping thickened shoulder mantle / cape from clavicles (y≈1.495) down to mid-calf (y≈0.34).
+ * Stays outside PRIMARY_SIM_PANELS so the main tunic remains strictly 2-manifold.
+ */
+function buildShoulderCape(garment: GarmentType): THREE.BufferGeometry {
+  const metrics = GARMENT_METRICS[garment];
+  const yShift = garmentYShift(metrics.torsoHeight);
+  const segU = 28;
+  const segV = 26;
+  const thick = 0.007;
+  const rect = UV_RECTS.back;
+
+  const evalCape = (u: number, v: number): THREE.Vector3 => {
+    // u in [-1..1], v in [0..1] (0 = hem y=0.34, 1 = shoulder drape y=1.495)
+    const drop = 1 - v;
+    const worldY = 1.495 - drop * 1.155;
+    const halfW = 0.215 + Math.pow(drop, 0.78) * 0.225;
+    const x = u * halfW;
+    // Wrap gently around upper shoulders toward front clavicles only near v=1
+    const wrapFront = Math.pow(Math.max(0, (v - 0.80) / 0.20), 1.5) * Math.pow(Math.abs(u), 1.6) * 0.145;
+    const backClear = -0.155 - Math.pow(drop, 0.90) * 0.195;
+    const archCurve = Math.cos(u * Math.PI * 0.45) * (-0.022 - drop * 0.045);
+    const pleats = Math.sin(u * Math.PI * 5.0) * 0.018 * Math.pow(drop, 1.15) * (1 - 0.25 * u * u);
+    const shoulderLift = Math.pow(Math.max(0, (v - 0.86) / 0.14), 1.4) * Math.sin(Math.abs(u) * Math.PI * 0.6) * 0.018;
+    const z = backClear + archCurve + wrapFront + pleats;
+    return new THREE.Vector3(x, worldY + shoulderLift - yShift, z);
+  };
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const rowStride = segU + 1;
+  const layerVerts = (segV + 1) * rowStride;
+
+  for (let layer = 0; layer < 2; layer++) {
+    const sign = layer === 0 ? -1 : 1; // layer 0 outer back (-Z), layer 1 inner front (+Z)
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = iv / segV;
+      for (let iu = 0; iu <= segU; iu++) {
+        const s = iu / segU;
+        const u = -1 + 2 * s;
+        const p = evalCape(u, v);
+        positions.push(p.x, p.y, p.z + sign * thick * 0.5);
+        const [uvU, uvV] = toUV(rect.x + 80 + s * (rect.w - 160), rect.y + 80 + (1 - v) * (rect.h - 160));
+        uvs.push(uvU, uvV);
+      }
+    }
+    for (let iv = 0; iv < segV; iv++) {
+      for (let iu = 0; iu < segU; iu++) {
+        const a = layer * layerVerts + iv * rowStride + iu;
+        const b = a + 1;
+        const c = a + rowStride;
+        const d = c + 1;
+        if (layer === 0) indices.push(a, c, d, a, d, b);
+        else indices.push(a, d, c, a, b, d);
+      }
+    }
+  }
+
+  // Stitch side & bottom hem edges so cape reads as heavy tailored wool
+  for (let iv = 0; iv < segV; iv++) {
+    for (const iu of [0, segU]) {
+      const o0 = iv * rowStride + iu;
+      const o1 = (iv + 1) * rowStride + iu;
+      const i0 = layerVerts + o0;
+      const i1 = layerVerts + o1;
+      if (iu === 0) indices.push(o0, i0, i1, o0, i1, o1);
+      else indices.push(o0, i1, i0, o0, o1, i1);
+    }
+  }
+  for (let iu = 0; iu < segU; iu++) {
+    const o0 = iu;
+    const o1 = iu + 1;
+    const i0 = layerVerts + o0;
+    const i1 = layerVerts + o1;
+    indices.push(o0, o1, i1, o0, i1, i0);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -772,6 +1145,15 @@ export function buildRiggedGarment(
       { name: 'rightCuff', geo: right.cuffGeo }
     );
   }
+  if (metrics.hasPlacket) {
+    rawParts.push({ name: 'placket', geo: buildFrontPlacket(garment, collar) });
+  }
+  if (metrics.hasHood) {
+    rawParts.push({ name: 'hood', geo: buildCowlHood(garment) });
+  }
+  if (metrics.hasCape) {
+    rawParts.push({ name: 'cape', geo: buildShoulderCape(garment) });
+  }
 
   paintUnifiedGarmentWeights(rawParts, bones, garment);
 
@@ -794,7 +1176,7 @@ export function buildRiggedGarment(
   bones.hips.updateMatrixWorld(true);
   skeleton.calculateInverses();
 
-  const clothController = new NeDOClothController(root, paintableMeshes, bones);
+  const clothController = new NeDOClothController(root, paintableMeshes, bones, garment, collar);
 
   let currentMode: MannequinMode = 'matte-white';
   let currentModel: MannequinModel = 'mint';

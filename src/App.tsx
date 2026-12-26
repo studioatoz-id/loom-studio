@@ -113,8 +113,8 @@ export function App() {
     showFullKit: true,
     shortsColor: '#f1f3f6',
     socksColor: '#f1f3f6',
-    pose: 'run',
-    motionPlaying: true,
+    pose: 'a-pose',
+    motionPlaying: false,
     motionSpeed: 1.0,
     customMotionName: null,
     clothSim: {
@@ -773,6 +773,9 @@ export function App() {
         collar: preset.collar,
         fabric: preset.fabric,
         baseColor: preset.baseColor,
+        showFullKit:
+          preset.showFullKit ??
+          (preset.garment === 'soccer-jersey' || preset.garment === 'long-sleeve'),
       }));
       setLayers(built);
       setSelectedLayerId(built[built.length - 1]?.id ?? null);

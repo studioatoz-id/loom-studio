@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GARMENT_METRICS } from '../data/uvSpecs';
 import type { GarmentType } from '../types/studio';
-import { GARMENT_CENTER_Y } from './mannequinRig';
+import { garmentYShift } from './mannequinRig';
 import type { MannequinBones } from './mannequinRig';
 
 /**
@@ -319,14 +319,19 @@ export function paintUnifiedGarmentWeights(
   const pRArm = wp(bones.rightArm);
   const pRElbow = wp(bones.rightForeArm);
   const pRWrist = wp(bones.rightHand);
-  const isLong = GARMENT_METRICS[garment].isLongSleeve;
+  const iHead = idxOf(bones.head);
+  const iLLeg = idxOf(bones.leftLeg);
+  const iRLeg = idxOf(bones.rightLeg);
+  const metrics = GARMENT_METRICS[garment];
+  const isLong = metrics.isLongSleeve;
+  const yShift = garmentYShift(metrics.torsoHeight);
 
   // Compute combined vertex/index buffer offsets
   const offsets: number[] = [];
   let totalVerts = 0;
   let totalIndices = 0;
   for (const part of parts) {
-    part.geo.translate(0, GARMENT_CENTER_Y, 0);
+    part.geo.translate(0, yShift, 0);
     offsets.push(totalVerts);
     totalVerts += part.geo.attributes.position.count;
     totalIndices += part.geo.index ? part.geo.index.count : part.geo.attributes.position.count;
@@ -363,6 +368,36 @@ export function paintUnifiedGarmentWeights(
       const z = pos.getZ(i);
       const ax = Math.abs(x);
       const base = (vOff + i) * boneCount;
+
+      if (name === 'hood') {
+        const wHead = smoothstep(1.48, 1.60, y);
+        const wNeck = (1 - wHead) * smoothstep(1.42, 1.50, y);
+        const wSpine2 = Math.max(0, 1 - wHead - wNeck);
+        fullW[base + iHead] = wHead;
+        fullW[base + iNeck] = wNeck;
+        fullW[base + iSpine2] = wSpine2;
+        continue;
+      }
+
+      if (name === 'cape') {
+        const wSp2 = smoothstep(1.08, 1.44, y);
+        const wSp1 = (1 - wSp2) * smoothstep(0.76, 1.12, y);
+        const wHip = Math.max(0, 1 - wSp2 - wSp1);
+        fullW[base + iSpine2] = wSp2;
+        fullW[base + iSpine1] = wSp1;
+        fullW[base + iHips] = wHip;
+        continue;
+      }
+
+      if (name === 'placket') {
+        const wSp2 = smoothstep(1.12, 1.36, y);
+        const wSp1 = (1 - wSp2) * smoothstep(0.95, 1.16, y);
+        const wSp = Math.max(0, 1 - wSp2 - wSp1);
+        fullW[base + iSpine2] = wSp2;
+        fullW[base + iSpine1] = wSp1;
+        fullW[base + iSpine] = wSp;
+        continue;
+      }
 
       // 1. Overlapping Gaussian spine chain field (C² smooth everywhere)
       let wHips = gauss(y, pHips.y - 0.04, 0.13);
@@ -461,17 +496,24 @@ export function paintUnifiedGarmentWeights(
         }
       }
 
-      // 3. Lower hem pelvis-to-thigh blend so running knee lifts don't punch through lower jersey
+      // 3. Lower hem / skirt pelvis-to-thigh-to-shin blend so long dresses & robes walk cleanly without splitting
       let wLUpLeg = 0;
       let wRUpLeg = 0;
-      if (y < 0.97 && (name === 'front' || name === 'back' || name === 'hem')) {
-        const legFade = smoothstep(0.97, 0.79, y) * 0.28;
-        wLUpLeg = legFade * smoothstep(-0.01, 0.09, x);
-        wRUpLeg = legFade * smoothstep(-0.01, 0.09, -x);
+      let wLLeg = 0;
+      let wRLeg = 0;
+      if (y < 0.96 && (name === 'front' || name === 'back' || name === 'hem')) {
+        const legFade = smoothstep(0.96, 0.72, y) * 0.34;
+        const shinFade = y < 0.52 ? smoothstep(0.52, 0.18, y) * 0.20 : 0;
+        const sideL = smoothstep(-0.02, 0.12, x);
+        const sideR = smoothstep(-0.02, 0.12, -x);
+        wLUpLeg = legFade * sideL;
+        wRUpLeg = legFade * sideR;
+        wLLeg = shinFade * sideL;
+        wRLeg = shinFade * sideR;
       }
 
       const armTotal = wLSh + wLArm + wLFore + wRSh + wRArm + wRFore;
-      const legTotal = wLUpLeg + wRUpLeg;
+      const legTotal = wLUpLeg + wRUpLeg + wLLeg + wRLeg;
       const extSum = armTotal + legTotal;
       const spineKeep = isLeftPart || isRightPart
         ? Math.max(0.0, Math.min(0.32, 1 - extSum * 0.92))
@@ -490,6 +532,8 @@ export function paintUnifiedGarmentWeights(
       fullW[base + iRFore] = wRFore;
       fullW[base + iLUpLeg] = wLUpLeg;
       fullW[base + iRUpLeg] = wRUpLeg;
+      fullW[base + iLLeg] = wLLeg;
+      fullW[base + iRLeg] = wRLeg;
     }
   }
 

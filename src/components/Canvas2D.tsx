@@ -23,7 +23,7 @@ import {
   traceBezierPath,
   transformNodes,
 } from '../editor/bezier';
-import { findPanelAt, mirrorXInPanel } from '../data/uvSpecs';
+import { findPanelAt, GARMENT_METRICS, mirrorXInPanel } from '../data/uvSpecs';
 import { drawLayerContent, getChannelCanvas } from '../editor/compositor';
 import type { CompositeTargets, } from '../editor/compositor';
 import type { RasterBufferStore } from '../editor/brush';
@@ -463,13 +463,14 @@ export function Canvas2D({
 
         // CAD drafting centimeter measurements along garment panels!
         if (scene.showMeasurements && (p.id === 'front' || p.id === 'back' || (p.id === 'leftSleeve' && p.outline.length > 0))) {
+          const m = GARMENT_METRICS[scene.garment];
           const isTorso = p.id === 'front' || p.id === 'back';
           const widthCm = isTorso
-            ? scene.garment === 'crew-tshirt' ? '55.6 cm' : scene.garment === 'soccer-jersey' ? '51.2 cm' : '52.4 cm'
-            : '36.8 cm';
+            ? `${(Math.max(m.halfWidthChest, m.halfWidthHem) * 200).toFixed(1)} cm`
+            : `${(Math.max(m.sleeveRadiusTopY, m.sleeveRadiusEnd) * 400).toFixed(1)} cm`;
           const heightCm = isTorso
-            ? scene.garment === 'crew-tshirt' ? '73.0 cm' : scene.garment === 'tank-top' ? '74.0 cm' : '72.0 cm'
-            : scene.garment === 'long-sleeve' ? '56.0 cm' : '24.5 cm';
+            ? `${(m.torsoHeight * 100).toFixed(1)} cm`
+            : `${(m.sleeveLength * 100).toFixed(1)} cm`;
 
           ctx.save();
           ctx.strokeStyle = 'rgba(56, 152, 236, 0.52)';

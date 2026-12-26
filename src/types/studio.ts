@@ -1,5 +1,18 @@
-export type GarmentType = 'soccer-jersey' | 'crew-tshirt' | 'long-sleeve' | 'tank-top';
-export type CollarStyle = 'crew' | 'v-neck' | 'mandarin';
+export type GarmentType =
+  | 'soccer-jersey'
+  | 'crew-tshirt'
+  | 'polo-shirt'
+  | 'long-sleeve'
+  | 'tank-top'
+  | 'gamis'
+  | 'dress'
+  | 'princess-dress'
+  | 'doom-robe'
+  | 'f4-jacket'
+  | 'mha-jacket'
+  | 'akatsuki-robe'
+  | 'shino-jacket';
+export type CollarStyle = 'crew' | 'v-neck' | 'mandarin' | 'polo' | 'high-collar';
 export type FabricType = 'athletic-mesh' | 'cotton-jersey' | 'heavy-pique' | 'satin-sub';
 export type LightingPreset = 'studio' | 'dramatic' | 'daylight';
 export type BackdropPreset = 'studio-grid' | 'charcoal' | 'cyclorama' | 'crimson-stage' | 'transparent';

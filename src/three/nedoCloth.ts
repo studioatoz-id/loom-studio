@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { ClothSimSettings } from '../types/studio';
+import { GARMENT_METRICS } from '../data/uvSpecs';
+import type { ClothSimSettings, CollarStyle, GarmentType } from '../types/studio';
 import type { MannequinBones } from './mannequinRig';
 import {
   buildBoneFittedColliders,
@@ -103,6 +104,9 @@ export interface ClothDiagnostics extends ClothBodyMetrics {
 export class NeDOClothController {
   private root: THREE.Group;
   private bones: MannequinBones;
+  private garment: GarmentType;
+  private collar: CollarStyle;
+  private minSimY = 0.82;
   private panelTwins: PanelTwin[] = [];
   private slaveTwins: SlaveRingTwin[] = [];
   private collarMesh: THREE.SkinnedMesh | null = null;
@@ -182,10 +186,14 @@ export class NeDOClothController {
   constructor(
     root: THREE.Group,
     paintableMeshes: THREE.SkinnedMesh[],
-    bones: MannequinBones
+    bones: MannequinBones,
+    garment: GarmentType = 'soccer-jersey',
+    collar: CollarStyle = 'v-neck'
   ) {
     this.root = root;
     this.bones = bones;
+    this.garment = garment;
+    this.collar = collar;
     this.prevBoneMats = bones.all.map(() => new THREE.Matrix4());
     this.currBoneMats = bones.all.map(() => new THREE.Matrix4());
     this.interpBoneMats = bones.all.map(() => new THREE.Matrix4());
@@ -367,6 +375,19 @@ export class NeDOClothController {
     this.triPushZ = new Float32Array(this.simCount);
     this.triPushW = new Float32Array(this.simCount);
 
+    // Compute vertical garment span dynamically (supports tees, midis, gamis, robes & ballgowns!)
+    const metrics = GARMENT_METRICS[this.garment];
+    let minSimY = Infinity;
+    let maxSimY = -Infinity;
+    for (let i = 0; i < this.simCount; i++) {
+      const y = this.basePos[i * 3 + 1];
+      if (y < minSimY) minSimY = y;
+      if (y > maxSimY) maxSimY = y;
+    }
+    if (!Number.isFinite(minSimY)) { minSimY = 0.82; maxSimY = 1.50; }
+    this.minSimY = minSimY;
+    const spanY = Math.max(0.25, maxSimY - minSimY);
+
     // Pin ONLY the inner neckline rim (`nearCollar`); graded AnimDrive springs keep shoulders seated
     const anchors: number[] = [];
     const springIdxList: number[] = [];
@@ -391,7 +412,7 @@ export class NeDOClothController {
         }
       }
 
-      const yNorm = clamp((y - 0.82) / 0.68, 0, 1);
+      const yNorm = clamp((y - minSimY) / spanY, 0, 1);
       if (nearCollar) {
         this.invMass[i] = 0.0;
         this.tetherW[i] = 1.0;
@@ -414,6 +435,10 @@ export class NeDOClothController {
           this.maxDev[i] = 0.032;
           springIdxList.push(i);
           springKList.push(isShoulder ? 220 : 165);
+        } else if (metrics.skirtStartY !== undefined && y < metrics.skirtStartY) {
+          // Generous loose drape for skirts, gamis, ballgowns & robes
+          this.tetherW[i] = 0.04 * smoothstep(minSimY, metrics.skirtStartY, y);
+          this.maxDev[i] = 0.11;
         } else {
           const torsoFade = smoothstep(0.45, 0.88, yNorm);
           this.tetherW[i] = torsoFade * 0.14;
@@ -522,7 +547,7 @@ export class NeDOClothController {
         if (skMesh.name === 'collar') {
           if (this.invMass[s] === 0) candidates.push(s);
         } else if (skMesh.name === 'hem') {
-          if ((f & 1) !== 0 && y < 0.88) candidates.push(s);
+          if ((f & 1) !== 0 && y < this.minSimY + 0.06) candidates.push(s);
         } else if (skMesh.name === 'leftCuff') {
           if ((f & 4) !== 0) candidates.push(s);
         } else {
@@ -729,6 +754,7 @@ export class NeDOClothController {
    * and recomputes rest edge lengths + LRA anchor distances!
    */
   private conformRestToBody(mannequinMesh: THREE.SkinnedMesh): void {
+    const metrics = GARMENT_METRICS[this.garment];
     const bodyField = buildMannequinBodyField(mannequinMesh, this.bones);
     this.simPos.set(this.basePos);
     conformGarmentToBodyField(
@@ -737,7 +763,11 @@ export class NeDOClothController {
       this.simPartFlags,
       this.invMass,
       this.adjLists,
-      bodyField
+      bodyField,
+      {
+        skirtStartY: metrics.skirtStartY,
+        preserveWideSleeves: Boolean((metrics.sleeveFlare ?? 0) > 0.01 || (metrics.sleevePuff ?? 0) > 0.01),
+      }
     );
 
     // Light final capsule clearance pass (6.0mm margin matching FABRIC_THICK)
@@ -763,6 +793,9 @@ export class NeDOClothController {
     }
 
     // Smooth ring-based collar conform (4 circular Laplacian passes -> razor-sharp zero zig-zag!)
+    // For tall standing collars or folded polo collars, dock the base without collapsing height/flare.
+    const preserveStructuredCollar =
+      this.collar === 'polo' || this.collar === 'high-collar' || (metrics.collarHeightScale ?? 1) > 1.5;
     if (this.collarMesh && this.collarBasePos) {
       const posAttr = this.collarMesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
@@ -774,20 +807,36 @@ export class NeDOClothController {
         const tgtC = new Float32Array(nRings * 3);
         for (let i = 0; i < nRings; i++) {
           let sx = 0, sy = 0, sz = 0;
-          for (let j = 0; j < stride; j++) {
-            const v3 = (i * stride + j) * 3;
-            sx += base[v3]; sy += base[v3 + 1]; sz += base[v3 + 2];
-          }
-          const cx = sx / stride, cy = sy / stride, cz = sz / stride;
-          origC[i * 3] = cx; origC[i * 3 + 1] = cy; origC[i * 3 + 2] = cz;
-          const hit = bodyField.queryClosestSurface(cx, cy, cz, { excludeArms: true, excludeHead: true });
-          if (hit.hit && hit.dist < 0.12) {
-            const off = 0.0055;
-            tgtC[i * 3] = cx + (hit.x + hit.nx * off - cx) * 0.90;
-            tgtC[i * 3 + 1] = cy + (hit.y + hit.ny * off - cy) * 0.70;
-            tgtC[i * 3 + 2] = cz + (hit.z + hit.nz * off - cz) * 0.90;
+          if (preserveStructuredCollar) {
+            // Query only the neckline base seam (j=0) so tall/folded upper rims keep crisp architecture
+            const v3 = i * stride * 3;
+            sx = base[v3]; sy = base[v3 + 1]; sz = base[v3 + 2];
+            origC[i * 3] = sx; origC[i * 3 + 1] = sy; origC[i * 3 + 2] = sz;
+            const hit = bodyField.queryClosestSurface(sx, sy, sz, { excludeArms: true, excludeHead: true });
+            if (hit.hit && hit.dist < 0.12) {
+              const off = 0.0065;
+              tgtC[i * 3] = sx + (hit.x + hit.nx * off - sx) * 0.72;
+              tgtC[i * 3 + 1] = sy + (hit.y + hit.ny * off - sy) * 0.35;
+              tgtC[i * 3 + 2] = sz + (hit.z + hit.nz * off - sz) * 0.72;
+            } else {
+              tgtC[i * 3] = sx; tgtC[i * 3 + 1] = sy; tgtC[i * 3 + 2] = sz;
+            }
           } else {
-            tgtC[i * 3] = cx; tgtC[i * 3 + 1] = cy; tgtC[i * 3 + 2] = cz;
+            for (let j = 0; j < stride; j++) {
+              const v3 = (i * stride + j) * 3;
+              sx += base[v3]; sy += base[v3 + 1]; sz += base[v3 + 2];
+            }
+            const cx = sx / stride, cy = sy / stride, cz = sz / stride;
+            origC[i * 3] = cx; origC[i * 3 + 1] = cy; origC[i * 3 + 2] = cz;
+            const hit = bodyField.queryClosestSurface(cx, cy, cz, { excludeArms: true, excludeHead: true });
+            if (hit.hit && hit.dist < 0.12) {
+              const off = 0.0055;
+              tgtC[i * 3] = cx + (hit.x + hit.nx * off - cx) * 0.90;
+              tgtC[i * 3 + 1] = cy + (hit.y + hit.ny * off - cy) * 0.70;
+              tgtC[i * 3 + 2] = cz + (hit.z + hit.nz * off - cz) * 0.90;
+            } else {
+              tgtC[i * 3] = cx; tgtC[i * 3 + 1] = cy; tgtC[i * 3 + 2] = cz;
+            }
           }
         }
         // Keep front V-neck apex sharper while smoothing the rest of the ribbed collar loop

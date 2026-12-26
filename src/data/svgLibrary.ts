@@ -159,6 +159,88 @@ export const SVG_LIBRARY: SvgLibraryItem[] = [
   <path d="M298 24 H322 L344 50 L366 24 H390 L358 55 L392 86 H368 L344 60 L320 86 H296 L330 55 Z" fill="#ffffff"/>
 </svg>`,
   },
+  {
+    id: 'akatsuki-cloud',
+    name: 'Crimson Cloud Motif',
+    category: 'Graphics',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 150">
+  <path d="M44 106 C20 106 14 74 36 62 C38 38 68 24 94 36 C112 14 156 14 176 38 C200 32 224 44 226 66 C248 76 242 108 214 108 C188 124 150 124 128 112 C104 124 68 122 44 106 Z" fill="#c8102e" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M76 74 C76 58 96 54 104 68 C110 78 98 88 88 82" fill="none" stroke="#f8fafc" stroke-width="5" stroke-linecap="round"/>
+  <path d="M184 68 C180 54 158 56 156 72 C154 84 168 90 176 80" fill="none" stroke="#f8fafc" stroke-width="5" stroke-linecap="round"/>
+  <path d="M114 96 C126 102 144 102 156 94" fill="none" stroke="#f8fafc" stroke-width="5" stroke-linecap="round"/>
+</svg>`,
+  },
+  {
+    id: 'f4-emblem',
+    name: 'Heroic Four Badge',
+    category: 'Crests',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <circle cx="100" cy="100" r="88" fill="#0c192c" stroke="#f8fafc" stroke-width="10"/>
+  <circle cx="100" cy="100" r="72" fill="#f8fafc"/>
+  <path d="M108 38 L134 38 L134 106 L150 106 L150 128 L134 128 L134 162 L106 162 L106 128 L50 128 L50 108 L108 38 Z M106 72 L76 106 L106 106 Z" fill="#0f5bb5"/>
+</svg>`,
+  },
+  {
+    id: 'mha-hero-chevron',
+    name: 'Academy Hero Chevron',
+    category: 'Stripes',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">
+  <polygon points="0,30 140,126 210,126 280,126 420,30 420,86 280,182 140,182 0,86" fill="#dc2626"/>
+  <polygon points="0,0 140,96 280,96 420,0 420,26 280,122 140,122 0,26" fill="#f8fafc"/>
+  <polygon points="154,182 266,182 246,248 174,248" fill="#f8fafc"/>
+</svg>`,
+  },
+  {
+    id: 'doom-clasp-armor',
+    name: 'Monarch Cloak Clasps',
+    category: 'Crests',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 120">
+  <rect x="82" y="54" width="196" height="12" rx="4" fill="#d4af37" stroke="#2f2a1d" stroke-width="3"/>
+  <circle cx="62" cy="60" r="38" fill="#c9a227" stroke="#1e293b" stroke-width="6"/>
+  <circle cx="62" cy="60" r="22" fill="#e2e8f0" stroke="#785e10" stroke-width="4"/>
+  <circle cx="298" cy="60" r="38" fill="#c9a227" stroke="#1e293b" stroke-width="6"/>
+  <circle cx="298" cy="60" r="22" fill="#e2e8f0" stroke="#785e10" stroke-width="4"/>
+</svg>`,
+  },
+  {
+    id: 'princess-filigree',
+    name: 'Royal Bodice Filigree',
+    category: 'Graphics',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 220">
+  <path d="M150 18 C132 54 118 76 150 112 C182 76 168 54 150 18 Z" fill="#f4d35e"/>
+  <path d="M150 118 C118 98 76 74 42 42 C52 88 86 126 150 144 C214 126 248 88 258 42 C224 74 182 98 150 118 Z" fill="none" stroke="#f4d35e" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M150 152 C110 156 80 176 58 202" fill="none" stroke="#fde68a" stroke-width="6" stroke-linecap="round"/>
+  <path d="M150 152 C190 156 220 176 242 202" fill="none" stroke="#fde68a" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="150" cy="70" r="10" fill="#ffffff"/>
+</svg>`,
+  },
+  {
+    id: 'gamis-embroidery',
+    name: 'Modest Gold Trim',
+    category: 'Graphics',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 420">
+  <rect x="76" y="0" width="28" height="420" fill="#064e3b" fill-opacity="0.35"/>
+  <line x1="66" y1="0" x2="66" y2="420" stroke="#d4af37" stroke-width="6"/>
+  <line x1="114" y1="0" x2="114" y2="420" stroke="#d4af37" stroke-width="6"/>
+  <polygon points="90,26 106,56 90,86 74,56" fill="none" stroke="#f4d35e" stroke-width="5"/>
+  <polygon points="90,116 106,146 90,176 74,146" fill="none" stroke="#f4d35e" stroke-width="5"/>
+  <polygon points="90,206 106,236 90,266 74,236" fill="none" stroke="#f4d35e" stroke-width="5"/>
+  <polygon points="90,296 106,326 90,356 74,326" fill="none" stroke="#f4d35e" stroke-width="5"/>
+</svg>`,
+  },
+  {
+    id: 'shino-tactical',
+    name: 'Tactical Panel Seams',
+    category: 'Graphics',
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360">
+  <polygon points="180,22 216,44 216,86 180,108 144,86 144,44" fill="none" stroke="#475569" stroke-width="6"/>
+  <polygon points="180,126 216,148 216,190 180,212 144,190 144,148" fill="none" stroke="#475569" stroke-width="6"/>
+  <line x1="36" y1="168" x2="132" y2="168" stroke="#64748b" stroke-width="5" stroke-dasharray="12 8"/>
+  <line x1="228" y1="168" x2="324" y2="168" stroke="#64748b" stroke-width="5" stroke-dasharray="12 8"/>
+  <rect x="64" y="244" width="76" height="58" rx="6" fill="#2c3e35" fill-opacity="0.45" stroke="#64748b" stroke-width="5"/>
+  <rect x="220" y="244" width="76" height="58" rx="6" fill="#2c3e35" fill-opacity="0.45" stroke="#64748b" stroke-width="5"/>
+</svg>`,
+  },
 ];
 
 /** Converts SVG XML primitives (<path>, <polygon>, <polyline>, <rect>, <circle>, <ellipse>, <line>) into editable PathLayers. */

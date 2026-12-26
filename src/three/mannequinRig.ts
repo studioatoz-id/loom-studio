@@ -32,7 +32,12 @@ export interface MannequinBones {
   byName: Record<string, THREE.Bone>;
 }
 
-export const GARMENT_CENTER_Y = 1.160; // world height center of torso garment (hem ~0.820, shoulder ~1.500)
+export const GARMENT_TOP_Y = 1.500; // world height of shoulder seam / neckline apex
+export const GARMENT_CENTER_Y = 1.160; // world height center of torso jersey (hem ~0.820, shoulder ~1.500)
+
+export function garmentYShift(torsoHeight: number): number {
+  return GARMENT_TOP_Y - torsoHeight * 0.5;
+}
 
 /** Limb arm rest droop in radians from horizontal matching short-sleeve/athletic rest pose. */
 export const ARM_REST_DROOP_RAD = (54 * Math.PI) / 180;
