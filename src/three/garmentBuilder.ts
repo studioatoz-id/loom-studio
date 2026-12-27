@@ -6,11 +6,10 @@ import {
   torsoHalfWidthAt,
 } from '../data/uvSpecs';
 import { CANVAS_SIZE } from '../types/studio';
-import type { CollarStyle, GarmentType, MannequinMode, MannequinModel } from '../types/studio';
+import type { BottomGarmentType, CollarStyle, GarmentType, MannequinMode, MannequinModel } from '../types/studio';
 import {
   ARM_REST_DROOP_RAD,
   LONG_ARM_REST_DROOP_RAD,
-  buildFullKitExtras,
   buildMannequinMesh,
   createMannequinSkeleton,
   garmentYShift,
@@ -18,6 +17,8 @@ import {
 import type { MannequinBones } from './mannequinRig';
 import { loadMintMannequinAsset, buildMintSkinnedMannequin } from './mintMannequin';
 import { NeDOClothController } from './nedoCloth';
+import { buildBottomGarment } from './bottomBuilder';
+import type { BuiltBottomGarment } from './bottomBuilder';
 import { paintUnifiedGarmentWeights } from './skinWeights';
 
 /** Shared watertight 2-manifold garment topology constants (~1.6-2.0cm isotropic triangles). */
@@ -1140,18 +1141,15 @@ export interface BuiltRiggedGarment {
   skeleton: THREE.Skeleton;
   paintableMeshes: THREE.SkinnedMesh[];
   clothController: NeDOClothController;
+  bottomPart: BuiltBottomGarment | null;
   garmentVertexCount: number;
   colliderCount: number;
   mannequinMesh: THREE.SkinnedMesh;
   mintMannequinMesh: THREE.SkinnedMesh | null;
   mannequinMaterial: THREE.MeshStandardMaterial;
-  shortsMesh: THREE.SkinnedMesh;
-  socksMesh: THREE.SkinnedMesh;
-  shortsMaterial: THREE.MeshStandardMaterial;
-  socksMaterial: THREE.MeshStandardMaterial;
   setMannequinMode: (mode: MannequinMode) => void;
   setMannequinModel: (model: MannequinModel) => void;
-  setFullKit: (enabled: boolean, shortsColor: string, socksColor: string) => void;
+  setBottomGarment: (bottom: BottomGarmentType, bottomMaterial: THREE.Material) => void;
   dispose: () => void;
 }
 
@@ -1159,6 +1157,7 @@ export interface BuiltRiggedGarment {
  * Builds the complete articulated Mixamo-rigged mannequin (supports natural Mint.gg CC0
  * GLB and procedural fallback) + watertight 2-manifold tailored garment with real armhole
  * openings + unified multi-bone weight painting + NeDO-Web-Sim / XPBD-NeDO cloth engine!
+ * Footwear (socks/shoes/boots) is intentionally hidden until footwear assets are built.
  */
 export function buildRiggedGarment(
   garment: GarmentType,
@@ -1186,23 +1185,6 @@ export function buildRiggedGarment(
   mannequinMesh.bind(skeleton);
   root.add(mannequinMesh);
   geometries.push(mannequinMesh.geometry);
-
-  const shortsMaterial = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f1f3f6'),
-    roughness: 0.85,
-    metalness: 0.0,
-  });
-  const socksMaterial = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f1f3f6'),
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-  const [shortsMesh, socksMesh] = buildFullKitExtras(bones, shortsMaterial, socksMaterial);
-  shortsMesh.bind(skeleton);
-  socksMesh.bind(skeleton);
-  root.add(shortsMesh);
-  root.add(socksMesh);
-  geometries.push(shortsMesh.geometry, socksMesh.geometry);
 
   // Build all raw panels first so ONE unified continuous multi-bone weight paint + smoothing pass runs across ALL seams!
   const rawParts: Array<{ name: string; geo: THREE.BufferGeometry }> = [
@@ -1248,6 +1230,7 @@ export function buildRiggedGarment(
     mesh.frustumCulled = false;
     mesh.name = part.name;
     mesh.userData.panel = part.name;
+    mesh.userData.slot = 'top';
     root.add(mesh);
     paintableMeshes.push(mesh);
   }
@@ -1259,14 +1242,14 @@ export function buildRiggedGarment(
 
   let currentMode: MannequinMode = 'matte-white';
   let currentModel: MannequinModel = 'mint';
-  let currentShowKit = true;
+  let hasBottom = false;
   let disposed = false;
 
   const getActiveMannequin = () =>
     currentModel === 'mint' && built.mintMannequinMesh ? built.mintMannequinMesh : mannequinMesh;
 
   // Initial collider fit to fallback procedural mannequin while Mint.gg loads
-  clothController.refitBodyColliders(mannequinMesh, currentShowKit, true);
+  clothController.refitBodyColliders(mannequinMesh, hasBottom, true);
 
   const built: BuiltRiggedGarment = {
     root,
@@ -1274,6 +1257,7 @@ export function buildRiggedGarment(
     skeleton,
     paintableMeshes,
     clothController,
+    bottomPart: null,
     garmentVertexCount,
     get colliderCount() {
       return clothController.colliderCount;
@@ -1281,20 +1265,13 @@ export function buildRiggedGarment(
     mannequinMesh,
     mintMannequinMesh: null,
     mannequinMaterial,
-    shortsMesh,
-    socksMesh,
-    shortsMaterial,
-    socksMaterial,
     setMannequinMode: (mode: MannequinMode) => {
       currentMode = mode;
       const showBody = mode !== 'ghost';
       const useMint = currentModel === 'mint' && built.mintMannequinMesh !== null;
       mannequinMesh.visible = showBody && !useMint;
       if (built.mintMannequinMesh) built.mintMannequinMesh.visible = showBody && useMint;
-      if (!showBody) {
-        shortsMesh.visible = false;
-        socksMesh.visible = false;
-      } else {
+      if (showBody) {
         mannequinMaterial.color.set(mode === 'graphite' ? '#2c303a' : '#e4e6eb');
         mannequinMaterial.roughness = mode === 'graphite' ? 0.5 : 0.62;
       }
@@ -1302,27 +1279,59 @@ export function buildRiggedGarment(
     setMannequinModel: (model: MannequinModel) => {
       currentModel = model;
       built.setMannequinMode(currentMode);
-      clothController.refitBodyColliders(getActiveMannequin(), currentShowKit, false);
+      const activeMan = getActiveMannequin();
+      clothController.refitBodyColliders(activeMan, hasBottom, false);
+      built.bottomPart?.clothController.refitBodyColliders(activeMan, false);
     },
-    setFullKit: (enabled: boolean, shortsColor: string, socksColor: string) => {
-      const changed = currentShowKit !== enabled;
-      currentShowKit = enabled;
-      shortsMesh.visible = enabled;
-      socksMesh.visible = enabled;
-      shortsMaterial.color.set(shortsColor);
-      socksMaterial.color.set(socksColor);
-      if (changed) {
-        clothController.refitBodyColliders(getActiveMannequin(), currentShowKit, false);
+    setBottomGarment: (bottom: BottomGarmentType, bottomMaterial: THREE.Material) => {
+      if (disposed) return;
+      if (built.bottomPart) {
+        built.bottomPart.dispose();
+        built.bottomPart = null;
+      }
+      const nextHasBottom = bottom !== 'none';
+      const changedHas = hasBottom !== nextHasBottom;
+      hasBottom = nextHasBottom;
+
+      const savedRot = bones.hips.rotation.clone();
+      const savedPos = bones.hips.position.clone();
+      const savedBoneRots = bones.all.map((b) => b.rotation.clone());
+
+      if (bottom !== 'none') {
+        for (const b of bones.all) b.rotation.set(0, 0, 0);
+        bones.hips.position.set(0, 0.94, 0);
+        bones.hips.updateMatrixWorld(true);
+
+        const activeMan = getActiveMannequin();
+        const bp = buildBottomGarment(bottom, bones, skeleton, bottomMaterial, root);
+        bp.clothController.refitBodyColliders(activeMan, true);
+        if (changedHas) {
+          clothController.refitBodyColliders(activeMan, true, true);
+        }
+
+        bones.hips.position.copy(savedPos);
+        bones.hips.rotation.copy(savedRot);
+        bones.all.forEach((b, i) => b.rotation.copy(savedBoneRots[i]));
+        bones.hips.updateMatrixWorld(true);
+
+        if (changedHas) {
+          clothController.reset();
+        }
+        bp.clothController.reset();
+        built.bottomPart = bp;
+      } else if (changedHas) {
+        clothController.refitBodyColliders(getActiveMannequin(), false, true);
+        clothController.reset();
       }
     },
     dispose: () => {
       disposed = true;
+      built.bottomPart?.dispose();
+      built.bottomPart = null;
       clothController.dispose();
       geometries.forEach((g) => g.dispose());
       if (built.mintMannequinMesh) built.mintMannequinMesh.geometry.dispose();
       mannequinMaterial.dispose();
-      shortsMaterial.dispose();
-      socksMaterial.dispose();
       skeleton.dispose();
     },
   };
@@ -1345,7 +1354,8 @@ export function buildRiggedGarment(
       built.mintMannequinMesh = mintMesh;
 
       if (currentModel === 'mint') {
-        clothController.refitBodyColliders(mintMesh, currentShowKit, true);
+        clothController.refitBodyColliders(mintMesh, hasBottom, true);
+        built.bottomPart?.clothController.refitBodyColliders(mintMesh, true);
       }
 
       bones.hips.position.copy(savedPos);
@@ -1355,6 +1365,7 @@ export function buildRiggedGarment(
 
       if (currentModel === 'mint') {
         clothController.reset();
+        built.bottomPart?.clothController.reset();
       }
       built.setMannequinMode(currentMode);
     })

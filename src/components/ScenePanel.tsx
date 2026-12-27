@@ -2,12 +2,15 @@ import { useState } from 'react';
 import { ExternalLink, FileUp, Pause, Play, RotateCcw, Wind } from 'lucide-react';
 import { MOTION_PRESETS } from '../three/motionLibrary';
 import { probeNeDOWebGPU } from '../three/nedoCloth';
+import { BOTTOM_METRICS } from '../data/bottomSpecs';
 import { STUDIO_SWATCHES } from '../types/studio';
 import type {
   BackdropPreset,
+  BottomGarmentType,
   ClothSimSettings,
   CollarStyle,
   FabricType,
+  GarmentSlot,
   GarmentType,
   LightingPreset,
   MannequinMode,
@@ -21,7 +24,19 @@ interface ScenePanelProps {
   onUpdateScene: (patch: Partial<SceneSettings>) => void;
   onTriggerMotionUpload: () => void;
   onResetCloth: () => void;
+  onEditBottomIn2D?: () => void;
+  onSwitchSlot?: (slot: GarmentSlot) => void;
 }
+
+const BOTTOM_OPTIONS: Array<{ id: BottomGarmentType; label: string; desc: string }> = [
+  { id: 'none', label: 'None', desc: 'Hide lower garment' },
+  { id: 'athletic-shorts', label: BOTTOM_METRICS['athletic-shorts'].label, desc: BOTTOM_METRICS['athletic-shorts'].desc },
+  { id: 'straight-pants', label: BOTTOM_METRICS['straight-pants'].label, desc: BOTTOM_METRICS['straight-pants'].desc },
+  { id: 'slim-jeans', label: BOTTOM_METRICS['slim-jeans'].label, desc: BOTTOM_METRICS['slim-jeans'].desc },
+  { id: 'joggers', label: BOTTOM_METRICS.joggers.label, desc: BOTTOM_METRICS.joggers.desc },
+  { id: 'cargo-pants', label: BOTTOM_METRICS['cargo-pants'].label, desc: BOTTOM_METRICS['cargo-pants'].desc },
+  { id: 'wide-trousers', label: BOTTOM_METRICS['wide-trousers'].label, desc: BOTTOM_METRICS['wide-trousers'].desc },
+];
 
 const GARMENTS: Array<{ id: GarmentType; label: string; desc: string }> = [
   { id: 'soccer-jersey', label: 'Soccer Jersey', desc: 'Tapered athletic cut' },
@@ -51,6 +66,8 @@ export function ScenePanel({
   onUpdateScene,
   onTriggerMotionUpload,
   onResetCloth,
+  onEditBottomIn2D,
+  onSwitchSlot,
 }: ScenePanelProps) {
   const [webgpuStatus, setWebgpuStatus] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
@@ -358,54 +375,88 @@ export function ScenePanel({
         </div>
       </div>
 
-      {/* Full Soccer Kit (Shorts + Socks) */}
-      {scene.mannequinMode !== 'ghost' && (
-        <div className="inspector-section">
-          <div className="section-header">
-            <span className="section-title">Full Kit Accessories</span>
+      {/* Lower Body (Pants) — footwear intentionally hidden until shoes/boots phase */}
+      <div className="inspector-section">
+        <div className="section-header">
+          <span className="section-title">Lower Body (Pants)</span>
+          {scene.bottomGarment !== 'none' && onEditBottomIn2D && (
             <button
-              className={`toggle-chip ${scene.showFullKit ? 'active' : ''}`}
-              onClick={() => onUpdateScene({ showFullKit: !scene.showFullKit })}
+              id="btn-edit-pants-2d"
+              className="toggle-chip active"
+              onClick={onEditBottomIn2D}
             >
-              {scene.showFullKit ? 'ON' : 'OFF'}
+              Edit in 2D
             </button>
-          </div>
-          {scene.showFullKit && (
-            <div className="prop-grid-2">
-              <div className="prop-field">
-                <span className="prop-field-label">Shorts</span>
-                <div className="color-row">
-                  <input
-                    type="color"
-                    value={scene.shortsColor}
-                    onChange={(e) => onUpdateScene({ shortsColor: e.target.value })}
-                  />
-                  <input
-                    type="text"
-                    value={scene.shortsColor}
-                    onChange={(e) => onUpdateScene({ shortsColor: e.target.value })}
-                  />
-                </div>
-              </div>
-              <div className="prop-field">
-                <span className="prop-field-label">Socks</span>
-                <div className="color-row">
-                  <input
-                    type="color"
-                    value={scene.socksColor}
-                    onChange={(e) => onUpdateScene({ socksColor: e.target.value })}
-                  />
-                  <input
-                    type="text"
-                    value={scene.socksColor}
-                    onChange={(e) => onUpdateScene({ socksColor: e.target.value })}
-                  />
-                </div>
-              </div>
-            </div>
           )}
         </div>
-      )}
+        <div className="prop-grid-2" style={{ marginBottom: 8 }}>
+          {BOTTOM_OPTIONS.map((b) => (
+            <button
+              key={b.id}
+              id={`btn-bottom-${b.id}`}
+              className={`toggle-chip ${scene.bottomGarment === b.id ? 'active' : ''}`}
+              style={{ height: 40, flexDirection: 'column', alignItems: 'flex-start', padding: '5px 8px', gap: 1 }}
+              onClick={() => {
+                onUpdateScene({ bottomGarment: b.id });
+                if (b.id === 'none' && scene.activeSlot === 'bottom') {
+                  onSwitchSlot?.('top');
+                }
+              }}
+            >
+              <span style={{ fontWeight: 600, fontSize: 10.5 }}>{b.label}</span>
+              <span style={{ fontSize: 9, opacity: 0.7 }}>{b.desc}</span>
+            </button>
+          ))}
+        </div>
+
+        {scene.bottomGarment !== 'none' && (
+          <>
+            <div className="prop-field" style={{ marginBottom: 7 }}>
+              <span className="prop-field-label">Pants Fabric</span>
+              <select
+                id="select-bottom-fabric"
+                style={{ width: '100%' }}
+                value={scene.bottomFabric}
+                onChange={(e) => onUpdateScene({ bottomFabric: e.target.value as FabricType })}
+              >
+                {FABRICS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="prop-row" style={{ marginBottom: 6 }}>
+              <span className="prop-label">Pants Base Color</span>
+              <div className="color-row">
+                <input
+                  type="color"
+                  value={scene.bottomBaseColor}
+                  onChange={(e) => onUpdateScene({ bottomBaseColor: e.target.value })}
+                />
+                <input
+                  type="text"
+                  value={scene.bottomBaseColor}
+                  onChange={(e) => onUpdateScene({ bottomBaseColor: e.target.value })}
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        <div
+          style={{
+            fontSize: 9.5,
+            color: 'var(--text-tertiary)',
+            padding: '5px 7px',
+            borderRadius: 6,
+            background: 'rgba(255,255,255,0.03)',
+            border: '1px solid rgba(255,255,255,0.06)',
+          }}
+        >
+          Footwear hidden (shoes &amp; boots coming later)
+        </div>
+      </div>
 
       <div className="inspector-section">
         <div className="section-header">

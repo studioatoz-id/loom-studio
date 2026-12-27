@@ -131,6 +131,7 @@ export function drawLayerContent(
       }
     } else {
       const p = uvSpec.panels[layer.targetPanel];
+      if (!p) return;
       const fs = makeCanvasFill(ctx, layer.fill, p.bounds.x, p.bounds.y, p.bounds.w, p.bounds.h);
       if (fs) {
         ctx.fillStyle = fs;
@@ -633,11 +634,13 @@ export function exportLayersToSvg(
     const blendAttr = layer.blendMode !== 'normal' ? ` style="mix-blend-mode:${layer.blendMode}"` : '';
 
     if (layer.type === 'fill') {
-      const rect = layer.targetPanel === 'all'
-        ? { x: 0, y: 0, w: CANVAS_SIZE, h: CANVAS_SIZE }
-        : uvSpec.panels[layer.targetPanel].bounds;
-      const fill = makeFillAttr(layer.id, layer.fill, rect.x, rect.y, rect.w, rect.h);
-      body.push(`<rect x="${rect.x}" y="${rect.y}" width="${rect.w}" height="${rect.h}" fill="${fill}"${opacityAttr}${blendAttr}/>`);
+      const panelBounds =
+        layer.targetPanel === 'all'
+          ? { x: 0, y: 0, w: CANVAS_SIZE, h: CANVAS_SIZE }
+          : uvSpec.panels[layer.targetPanel]?.bounds;
+      if (!panelBounds) continue;
+      const fill = makeFillAttr(layer.id, layer.fill, panelBounds.x, panelBounds.y, panelBounds.w, panelBounds.h);
+      body.push(`<rect x="${panelBounds.x}" y="${panelBounds.y}" width="${panelBounds.w}" height="${panelBounds.h}" fill="${fill}"${opacityAttr}${blendAttr}/>`);
     } else if (layer.type === 'path' || layer.type === 'shape') {
       const data = layer.type === 'path'
         ? { nodes: layer.nodes, closed: layer.closed }

@@ -11,7 +11,8 @@ import { ScenePanel } from './components/ScenePanel';
 import { AssetsModal } from './components/AssetsModal';
 import { ExportModal } from './components/ExportModal';
 import { getGarmentUVSpec } from './data/uvSpecs';
-import { STUDIO_PRESETS } from './data/presets';
+import { getBottomUVSpec } from './data/bottomSpecs';
+import { buildDefaultBottomLayers, STUDIO_PRESETS } from './data/presets';
 import { parseSvgToPathLayers } from './data/svgLibrary';
 import type { SvgLibraryItem } from './data/svgLibrary';
 import { shapeToBezierNodes } from './editor/bezier';
@@ -33,7 +34,9 @@ import {
 } from './types/studio';
 import type {
   BrushSettings,
+  GarmentSlot,
   GarmentType,
+  GarmentUVSpec,
   ImageLayer,
   Layer,
   LayoutMode,
@@ -73,6 +76,8 @@ function downloadDataUrl(url: string, filename: string): void {
 }
 
 const DEFAULT_PRESET = STUDIO_PRESETS[0];
+const DEFAULT_BOTTOM = DEFAULT_PRESET.bottomGarment ?? 'athletic-shorts';
+const DEFAULT_BOTTOM_COLOR = DEFAULT_PRESET.bottomBaseColor ?? '#132038';
 
 type MobileTab = '3d' | '2d' | 'layers' | 'props' | 'scene';
 
@@ -90,11 +95,15 @@ export function App() {
   const [bgColor, setBgColor] = useState('#ffffff');
 
   const [scene, setScene] = useState<SceneSettings>({
+    activeSlot: 'top',
     garment: DEFAULT_PRESET.garment,
     collar: DEFAULT_PRESET.collar,
     fabric: DEFAULT_PRESET.fabric,
     fabricStrength: 0.72,
     baseColor: DEFAULT_PRESET.baseColor,
+    bottomGarment: DEFAULT_BOTTOM,
+    bottomFabric: DEFAULT_PRESET.bottomFabric ?? 'athletic-mesh',
+    bottomBaseColor: DEFAULT_BOTTOM_COLOR,
     lighting: 'studio',
     backdrop: 'studio-grid',
     turntable: false,
@@ -110,7 +119,7 @@ export function App() {
     textureQuality: 1024,
     mannequinMode: 'matte-white',
     mannequinModel: 'mint',
-    showFullKit: true,
+    showFullKit: DEFAULT_BOTTOM !== 'none',
     shortsColor: '#f1f3f6',
     socksColor: '#f1f3f6',
     pose: 'a-pose',
@@ -138,7 +147,13 @@ export function App() {
   }, []);
 
   const [layers, setLayers] = useState<Layer[]>(() => DEFAULT_PRESET.buildLayers());
+  const [bottomLayers, setBottomLayers] = useState<Layer[]>(() =>
+    DEFAULT_PRESET.buildBottomLayers
+      ? DEFAULT_PRESET.buildBottomLayers()
+      : buildDefaultBottomLayers(DEFAULT_BOTTOM, DEFAULT_BOTTOM_COLOR)
+  );
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectedBottomLayerId, setSelectedBottomLayerId] = useState<string | null>(null);
   const [editingMask, setEditingMask] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
@@ -158,6 +173,7 @@ export function App() {
   const [showExport, setShowExport] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [textureVersion, setTextureVersion] = useState(0);
+  const [bottomTextureVersion, setBottomTextureVersion] = useState(0);
   const [historyTick, setHistoryTick] = useState(0);
   const [cursorInfo, setCursorInfo] = useState<{ x: number; y: number; panel: string | null }>({
     x: 0,
@@ -165,28 +181,50 @@ export function App() {
     panel: null,
   });
 
+  const hasBottom = scene.bottomGarment !== 'none';
+  const activeSlot: GarmentSlot = scene.activeSlot === 'bottom' && hasBottom ? 'bottom' : 'top';
+  const activeLayers = activeSlot === 'bottom' ? bottomLayers : layers;
+  const activeSelectedLayerId = activeSlot === 'bottom' ? selectedBottomLayerId : selectedLayerId;
+
   const viewport3DRef = useRef<Viewport3DHandle>(null);
   const storeRef = useRef<RasterBufferStore>(new RasterBufferStore());
   const targetsRef = useRef<CompositeTargets>(makeTargets(1024));
+  const bottomTargetsRef = useRef<CompositeTargets>(makeTargets(1024));
   const historyRef = useRef<HistoryStack>(new HistoryStack());
+  const bottomHistoryRef = useRef<HistoryStack>(new HistoryStack());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectInputRef = useRef<HTMLInputElement>(null);
   const motionInputRef = useRef<HTMLInputElement>(null);
   const activePaintLayerRef = useRef<string | null>(null);
+  const activePaintSlotRef = useRef<GarmentSlot>('top');
   const activePaintBackupRef = useRef<{ key: string; snap: HTMLCanvasElement } | null>(null);
   const splitDragRef = useRef<boolean>(false);
   const workAreaRef = useRef<HTMLDivElement>(null);
   const rafCompositeRef = useRef<number | null>(null);
+  const bottomRafCompositeRef = useRef<number | null>(null);
   const pbrDirtyRef = useRef<boolean>(false);
+  const bottomPbrDirtyRef = useRef<boolean>(false);
   const is3DPaused = (isMobile && mobileTab !== '3d') || (!isMobile && layout === '2d');
   const is3DPausedRef = useRef(is3DPaused);
   const isMobileRef = useRef(isMobile);
   const layersRef = useRef(layers);
+  const bottomLayersRef = useRef(bottomLayers);
+  const selectedLayerIdRef = useRef(selectedLayerId);
+  const selectedBottomLayerIdRef = useRef(selectedBottomLayerId);
+  const activeSlotRef = useRef<GarmentSlot>(activeSlot);
   const sceneRef = useRef(scene);
   is3DPausedRef.current = is3DPaused;
   isMobileRef.current = isMobile;
   layersRef.current = layers;
+  bottomLayersRef.current = bottomLayers;
+  selectedLayerIdRef.current = selectedLayerId;
+  selectedBottomLayerIdRef.current = selectedBottomLayerId;
+  activeSlotRef.current = activeSlot;
   sceneRef.current = scene;
+
+  const activeHistoryRef = activeSlot === 'bottom' ? bottomHistoryRef : historyRef;
+  const activeTargets = activeSlot === 'bottom' ? bottomTargetsRef.current : targetsRef.current;
+  const activeTextureVersion = activeSlot === 'bottom' ? bottomTextureVersion : textureVersion;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -194,12 +232,19 @@ export function App() {
     (showToast as unknown as { _t?: number })._t = window.setTimeout(() => setToast(null), 2200);
   }, []);
 
-  const uvSpec = useMemo(
+  const topUvSpec = useMemo(
     () => getGarmentUVSpec(scene.garment, scene.collar),
     [scene.garment, scene.collar]
   );
-  const uvSpecRef = useRef(uvSpec);
-  uvSpecRef.current = uvSpec;
+  const bottomUvSpec = useMemo(
+    () => getBottomUVSpec(scene.bottomGarment),
+    [scene.bottomGarment]
+  );
+  const uvSpec = activeSlot === 'bottom' ? bottomUvSpec : topUvSpec;
+  const topUvSpecRef = useRef(topUvSpec);
+  const bottomUvSpecRef = useRef(bottomUvSpec);
+  topUvSpecRef.current = topUvSpec;
+  bottomUvSpecRef.current = bottomUvSpec;
 
   // Sync brush color when fgColor changes
   useEffect(() => {
@@ -211,14 +256,31 @@ export function App() {
     if (!selectedLayerId && layers.length > 0) {
       setSelectedLayerId(layers[layers.length - 1].id);
     }
+    if (!selectedBottomLayerId && bottomLayers.length > 0) {
+      setSelectedBottomLayerId(bottomLayers[bottomLayers.length - 1].id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-composite layer stack into Color + Roughness + Metallic + Bump textures
-  const runCompositeNow = useCallback(
-    (layersSnapshot: Layer[], baseColor: string, uv: ReturnType<typeof getGarmentUVSpec>, res: 1024 | 2048) => {
+  // Re-composite layer stack into Color + Roughness + Metallic + Bump textures for either slot
+  const runCompositeForSlot = useCallback(
+    (
+      slot: GarmentSlot,
+      layersSnapshot: Layer[],
+      baseColor: string,
+      uv: GarmentUVSpec,
+      res: 1024 | 2048
+    ) => {
+      const target = slot === 'bottom' ? bottomTargetsRef.current : targetsRef.current;
+      const dirtyRef = slot === 'bottom' ? bottomPbrDirtyRef : pbrDirtyRef;
+      const bumpVersion = slot === 'bottom' ? setBottomTextureVersion : setTextureVersion;
+
       if (is3DPausedRef.current) {
-        pbrDirtyRef.current = true;
+        dirtyRef.current = true;
+        if (slot !== activeSlotRef.current) {
+          bumpVersion((v) => v + 1);
+          return;
+        }
         const ch = sceneRef.current.channelView;
         const needsColorTarget =
           (ch !== 'material' && ch !== 'color') ||
@@ -230,110 +292,212 @@ export function App() {
             uv,
             baseColor,
             0.88,
-            targetsRef.current,
+            target,
             isMobileRef.current ? 512 : res,
             false
           );
         }
-        setTextureVersion((v) => v + 1);
+        bumpVersion((v) => v + 1);
         return;
       }
-      pbrDirtyRef.current = false;
+      dirtyRef.current = false;
       compositeLayerStack(
         layersSnapshot,
         storeRef.current,
         uv,
         baseColor,
         0.88,
-        targetsRef.current,
+        target,
         res,
         true
       );
-      setTextureVersion((v) => v + 1);
+      bumpVersion((v) => v + 1);
     },
     []
   );
 
   // Flush full-resolution PBR composite as soon as the 3D viewport becomes active again
   useEffect(() => {
-    if (!is3DPaused && pbrDirtyRef.current) {
-      pbrDirtyRef.current = false;
-      compositeLayerStack(
-        layersRef.current,
-        storeRef.current,
-        uvSpecRef.current,
-        sceneRef.current.baseColor,
-        0.88,
-        targetsRef.current,
-        sceneRef.current.textureQuality,
-        true
-      );
-      setTextureVersion((v) => v + 1);
+    if (!is3DPaused) {
+      if (pbrDirtyRef.current) {
+        pbrDirtyRef.current = false;
+        compositeLayerStack(
+          layersRef.current,
+          storeRef.current,
+          topUvSpecRef.current,
+          sceneRef.current.baseColor,
+          0.88,
+          targetsRef.current,
+          sceneRef.current.textureQuality,
+          true
+        );
+        setTextureVersion((v) => v + 1);
+      }
+      if (bottomPbrDirtyRef.current) {
+        bottomPbrDirtyRef.current = false;
+        compositeLayerStack(
+          bottomLayersRef.current,
+          storeRef.current,
+          bottomUvSpecRef.current,
+          sceneRef.current.bottomBaseColor,
+          0.88,
+          bottomTargetsRef.current,
+          sceneRef.current.textureQuality,
+          true
+        );
+        setBottomTextureVersion((v) => v + 1);
+      }
     }
   }, [is3DPaused]);
 
-  const scheduleComposite = useCallback(() => {
-    if (rafCompositeRef.current !== null) return;
-    rafCompositeRef.current = requestAnimationFrame(() => {
-      rafCompositeRef.current = null;
-      runCompositeNow(layersRef.current, sceneRef.current.baseColor, uvSpecRef.current, sceneRef.current.textureQuality);
-    });
-  }, [runCompositeNow]);
+  const scheduleCompositeForSlot = useCallback(
+    (slot: GarmentSlot) => {
+      const ref = slot === 'bottom' ? bottomRafCompositeRef : rafCompositeRef;
+      if (ref.current !== null) return;
+      ref.current = requestAnimationFrame(() => {
+        ref.current = null;
+        if (slot === 'bottom') {
+          runCompositeForSlot(
+            'bottom',
+            bottomLayersRef.current,
+            sceneRef.current.bottomBaseColor,
+            bottomUvSpecRef.current,
+            sceneRef.current.textureQuality
+          );
+        } else {
+          runCompositeForSlot(
+            'top',
+            layersRef.current,
+            sceneRef.current.baseColor,
+            topUvSpecRef.current,
+            sceneRef.current.textureQuality
+          );
+        }
+      });
+    },
+    [runCompositeForSlot]
+  );
 
-  // Re-composite whenever layers, baseColor, uvSpec, or resolution change
+  const scheduleComposite = useCallback(() => {
+    scheduleCompositeForSlot(activeSlotRef.current);
+  }, [scheduleCompositeForSlot]);
+
+  // Re-composite top whenever top layers, baseColor, topUvSpec, or resolution change
   useEffect(() => {
-    scheduleComposite();
-  }, [layers, scene.baseColor, uvSpec, scene.textureQuality, scheduleComposite]);
+    scheduleCompositeForSlot('top');
+  }, [layers, scene.baseColor, topUvSpec, scene.textureQuality, scheduleCompositeForSlot]);
+
+  // Re-composite bottom whenever bottom layers, bottomBaseColor, bottomUvSpec, or resolution change
+  useEffect(() => {
+    if (scene.bottomGarment === 'none') return;
+    scheduleCompositeForSlot('bottom');
+  }, [bottomLayers, scene.bottomBaseColor, bottomUvSpec, scene.bottomGarment, scene.textureQuality, scheduleCompositeForSlot]);
 
   // Re-composite when async SVG/Bitmap assets finish decoding
   useEffect(() => {
     setOnAssetLoaded(() => {
-      runCompositeNow(layersRef.current, sceneRef.current.baseColor, uvSpecRef.current, sceneRef.current.textureQuality);
+      runCompositeForSlot('top', layersRef.current, sceneRef.current.baseColor, topUvSpecRef.current, sceneRef.current.textureQuality);
+      if (sceneRef.current.bottomGarment !== 'none') {
+        runCompositeForSlot('bottom', bottomLayersRef.current, sceneRef.current.bottomBaseColor, bottomUvSpecRef.current, sceneRef.current.textureQuality);
+      }
     });
     return () => setOnAssetLoaded(null);
-  }, [runCompositeNow]);
+  }, [runCompositeForSlot]);
+
+  const handleUpdateScene = useCallback((patch: Partial<SceneSettings>) => {
+    setScene((s) => {
+      const next = { ...s, ...patch };
+      if (patch.bottomGarment === 'none') {
+        next.activeSlot = 'top';
+        next.showFullKit = false;
+      } else if (patch.bottomGarment) {
+        next.showFullKit = true;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSwitchSlot = useCallback(
+    (slot: GarmentSlot) => {
+      if (slot === 'bottom' && sceneRef.current.bottomGarment === 'none') {
+        showToast('Select a pants style in Scene first');
+        return;
+      }
+      setScene((s) => ({ ...s, activeSlot: slot }));
+      setEditingMask(false);
+      setSelectedNodeId(null);
+      if (slot === 'bottom' && !selectedBottomLayerIdRef.current && bottomLayersRef.current.length > 0) {
+        setSelectedBottomLayerId(bottomLayersRef.current[bottomLayersRef.current.length - 1].id);
+      }
+    },
+    [showToast]
+  );
 
   const pushHistory = useCallback(
     (bufferKeysToSnap: string[] = []) => {
+      const slot = activeSlotRef.current;
       const buffers = new Map<string, HTMLCanvasElement>();
       for (const k of bufferKeysToSnap) {
         const snap = storeRef.current.snapshotBuffer(k);
         if (snap) buffers.set(k, snap);
       }
-      historyRef.current.push({ layers, baseColor: scene.baseColor, buffers });
+      if (slot === 'bottom') {
+        bottomHistoryRef.current.push({ layers: bottomLayersRef.current, baseColor: sceneRef.current.bottomBaseColor, buffers });
+      } else {
+        historyRef.current.push({ layers: layersRef.current, baseColor: sceneRef.current.baseColor, buffers });
+      }
       setHistoryTick((t) => t + 1);
     },
-    [layers, scene.baseColor]
+    []
   );
 
   const handleUndo = useCallback(() => {
-    const prev = historyRef.current.undo({ layers, baseColor: scene.baseColor });
+    const slot = activeSlotRef.current;
+    const stack = slot === 'bottom' ? bottomHistoryRef.current : historyRef.current;
+    const curLayers = slot === 'bottom' ? bottomLayersRef.current : layersRef.current;
+    const curBase = slot === 'bottom' ? sceneRef.current.bottomBaseColor : sceneRef.current.baseColor;
+    const prev = stack.undo({ layers: curLayers, baseColor: curBase });
     if (!prev) return;
     if (prev.buffers) {
       prev.buffers.forEach((snap, key) => storeRef.current.restoreBuffer(key, snap));
     }
-    setLayers(prev.layers);
-    setScene((s) => ({ ...s, baseColor: prev.baseColor }));
+    if (slot === 'bottom') {
+      setBottomLayers(prev.layers);
+      setScene((s) => ({ ...s, bottomBaseColor: prev.baseColor }));
+    } else {
+      setLayers(prev.layers);
+      setScene((s) => ({ ...s, baseColor: prev.baseColor }));
+    }
     setHistoryTick((t) => t + 1);
     showToast('Undo');
-  }, [layers, scene.baseColor, showToast]);
+  }, [showToast]);
 
   const handleRedo = useCallback(() => {
-    const next = historyRef.current.redo({ layers, baseColor: scene.baseColor });
+    const slot = activeSlotRef.current;
+    const stack = slot === 'bottom' ? bottomHistoryRef.current : historyRef.current;
+    const curLayers = slot === 'bottom' ? bottomLayersRef.current : layersRef.current;
+    const curBase = slot === 'bottom' ? sceneRef.current.bottomBaseColor : sceneRef.current.baseColor;
+    const next = stack.redo({ layers: curLayers, baseColor: curBase });
     if (!next) return;
     if (next.buffers) {
       next.buffers.forEach((snap, key) => storeRef.current.restoreBuffer(key, snap));
     }
-    setLayers(next.layers);
-    setScene((s) => ({ ...s, baseColor: next.baseColor }));
+    if (slot === 'bottom') {
+      setBottomLayers(next.layers);
+      setScene((s) => ({ ...s, bottomBaseColor: next.baseColor }));
+    } else {
+      setLayers(next.layers);
+      setScene((s) => ({ ...s, baseColor: next.baseColor }));
+    }
     setHistoryTick((t) => t + 1);
     showToast('Redo');
-  }, [layers, scene.baseColor, showToast]);
+  }, [showToast]);
 
   const updateLayer = useCallback(
     (id: string, patch: Partial<Layer>, recordHistory = false) => {
       if (recordHistory) pushHistory();
-      setLayers((prev) => prev.map((l) => (l.id === id ? ({ ...l, ...patch } as Layer) : l)));
+      const setTarget = activeSlotRef.current === 'bottom' ? setBottomLayers : setLayers;
+      setTarget((prev) => prev.map((l) => (l.id === id ? ({ ...l, ...patch } as Layer) : l)));
     },
     [pushHistory]
   );
@@ -341,8 +505,12 @@ export function App() {
   const createLayer = useCallback(
     (layer: Layer, autoSelect = true) => {
       pushHistory();
-      setLayers((prev) => {
-        const idx = selectedLayerId ? prev.findIndex((l) => l.id === selectedLayerId) : -1;
+      const isBottom = activeSlotRef.current === 'bottom';
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const selId = isBottom ? selectedBottomLayerIdRef.current : selectedLayerIdRef.current;
+      setTarget((prev) => {
+        const idx = selId ? prev.findIndex((l) => l.id === selId) : -1;
         if (idx >= 0) {
           const next = [...prev];
           next.splice(idx + 1, 0, layer);
@@ -351,20 +519,21 @@ export function App() {
         return [...prev, layer];
       });
       if (autoSelect) {
-        setSelectedLayerId(layer.id);
+        setSel(layer.id);
         setEditingMask(false);
         setSelectedNodeId(null);
       }
     },
-    [pushHistory, selectedLayerId]
+    [pushHistory]
   );
 
   const handleAddPaintLayer = useCallback(() => {
     const bufKey = createId('buf');
     storeRef.current.getOrCreate(bufKey);
+    const curLayers = activeSlotRef.current === 'bottom' ? bottomLayersRef.current : layersRef.current;
     const layer: PaintLayer = {
       id: createId('paint'),
-      name: `Paint Layer ${layers.filter((l) => l.type === 'paint').length + 1}`,
+      name: `Paint Layer ${curLayers.filter((l) => l.type === 'paint').length + 1}`,
       type: 'paint',
       visible: true,
       locked: false,
@@ -378,13 +547,14 @@ export function App() {
     createLayer(layer, true);
     setTool('brush');
     showToast('Created Paint Layer — ready to brush!');
-  }, [createLayer, layers, showToast]);
+  }, [createLayer, showToast]);
 
   const handleAddFillLayer = useCallback(() => {
+    const curLayers = activeSlotRef.current === 'bottom' ? bottomLayersRef.current : layersRef.current;
     createLayer(
       {
         id: createId('fill'),
-        name: `Fill Layer ${layers.filter((l) => l.type === 'fill').length + 1}`,
+        name: `Fill Layer ${curLayers.filter((l) => l.type === 'fill').length + 1}`,
         type: 'fill',
         visible: true,
         locked: false,
@@ -398,11 +568,14 @@ export function App() {
       },
       true
     );
-  }, [createLayer, fgColor, layers]);
+  }, [createLayer, fgColor]);
 
   const handleToggleMask = useCallback(
     (id: string) => {
-      const layer = layers.find((l) => l.id === id);
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const layer = curLayers.find((l) => l.id === id);
       if (!layer) return;
       pushHistory();
       if (!layer.mask) {
@@ -410,7 +583,7 @@ export function App() {
         // White = reveal all initially!
         storeRef.current.getOrCreate(key, '#ffffff');
         updateLayer(id, { mask: { enabled: true, inverted: false, bufferKey: key } }, false);
-        setSelectedLayerId(id);
+        setSel(id);
         setEditingMask(true);
         setTool('brush');
         showToast('Added Layer Mask — brush black to hide');
@@ -418,16 +591,17 @@ export function App() {
         updateLayer(id, { mask: { ...layer.mask, enabled: !layer.mask.enabled } }, false);
       }
     },
-    [layers, pushHistory, updateLayer, showToast]
+    [pushHistory, updateLayer, showToast]
   );
 
   const handleInvertMask = useCallback(
     (id: string) => {
-      const layer = layers.find((l) => l.id === id);
+      const curLayers = activeSlotRef.current === 'bottom' ? bottomLayersRef.current : layersRef.current;
+      const layer = curLayers.find((l) => l.id === id);
       if (!layer?.mask) return;
       updateLayer(id, { mask: { ...layer.mask, inverted: !layer.mask.inverted } }, true);
     },
-    [layers, updateLayer]
+    [updateLayer]
   );
 
   const handleDeleteMask = useCallback(
@@ -440,7 +614,11 @@ export function App() {
 
   const handleDuplicateLayer = useCallback(
     (id: string) => {
-      const src = layers.find((l) => l.id === id);
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const src = curLayers.find((l) => l.id === id);
       if (!src) return;
       pushHistory();
       const copy = structuredClone(src);
@@ -459,36 +637,45 @@ export function App() {
       if ('transform' in copy) {
         copy.transform = { ...copy.transform, x: copy.transform.x + 24, y: copy.transform.y + 24 };
       }
-      setLayers((prev) => {
+      setTarget((prev) => {
         const idx = prev.findIndex((l) => l.id === id);
         const next = [...prev];
         next.splice(idx + 1, 0, copy);
         return next;
       });
-      setSelectedLayerId(copy.id);
+      setSel(copy.id);
     },
-    [layers, pushHistory]
+    [pushHistory]
   );
 
   const handleDeleteLayer = useCallback(
     (id: string) => {
-      if (layers.length <= 1) return;
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      if (curLayers.length <= 1) return;
       pushHistory();
-      const idx = layers.findIndex((l) => l.id === id);
-      const next = layers.filter((l) => l.id !== id);
-      setLayers(next);
-      setSelectedLayerId(next[Math.max(0, idx - 1)]?.id ?? null);
+      const idx = curLayers.findIndex((l) => l.id === id);
+      const next = curLayers.filter((l) => l.id !== id);
+      setTarget(next);
+      setSel(next[Math.max(0, idx - 1)]?.id ?? null);
       setEditingMask(false);
     },
-    [layers, pushHistory]
+    [pushHistory]
   );
 
   const handleMergeDown = useCallback(
     (id: string) => {
-      const idx = layers.findIndex((l) => l.id === id);
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const curUv = isBottom ? bottomUvSpecRef.current : topUvSpecRef.current;
+      const idx = curLayers.findIndex((l) => l.id === id);
       if (idx <= 0) return;
-      const top = layers[idx];
-      const bot = layers[idx - 1];
+      const top = curLayers[idx];
+      const bot = curLayers[idx - 1];
       pushHistory();
       const bufKey = createId('buf');
       const buf = storeRef.current.getOrCreate(bufKey);
@@ -498,7 +685,7 @@ export function App() {
         ctx.save();
         ctx.scale(RASTER_BUFFER_SIZE / CANVAS_SIZE, RASTER_BUFFER_SIZE / CANVAS_SIZE);
         ctx.globalAlpha = l.opacity;
-        drawLayerContent(ctx, l, storeRef.current, uvSpec);
+        drawLayerContent(ctx, l, storeRef.current, curUv);
         ctx.restore();
       };
       drawScaled(bot);
@@ -516,20 +703,21 @@ export function App() {
         mask: null,
         bufferKey: bufKey,
       };
-      const next = [...layers];
+      const next = [...curLayers];
       next.splice(idx - 1, 2, merged);
-      setLayers(next);
-      setSelectedLayerId(merged.id);
+      setTarget(next);
+      setSel(merged.id);
       showToast('Layers merged');
     },
-    [layers, pushHistory, uvSpec, showToast]
+    [pushHistory, showToast]
   );
 
   const handleReorderLayer = useCallback(
     (fromIndex: number, toIndex: number) => {
       if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
       pushHistory();
-      setLayers((prev) => {
+      const setTarget = activeSlotRef.current === 'bottom' ? setBottomLayers : setLayers;
+      setTarget((prev) => {
         const next = [...prev];
         const [item] = next.splice(fromIndex, 1);
         next.splice(toIndex, 0, item);
@@ -539,7 +727,7 @@ export function App() {
     [pushHistory]
   );
 
-  /** Shared brush stroke handler supporting both 2D Canvas and 3D Raycast UV Painting! */
+  /** Shared brush stroke handler supporting both 2D Canvas and 3D Raycast UV Painting across Top & Pants! */
   const handleBrushStroke = useCallback(
     (
       x0: number,
@@ -547,14 +735,27 @@ export function App() {
       x1: number,
       y1: number,
       phase: 'start' | 'move' | 'end',
-      forceBrush = false
+      forceBrush = false,
+      explicitSlot?: GarmentSlot
     ) => {
+      const slot: GarmentSlot =
+        phase === 'start' ? (explicitSlot ?? activeSlotRef.current) : activePaintSlotRef.current;
+      const isBottom = slot === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const curSelId = isBottom ? selectedBottomLayerIdRef.current : selectedLayerIdRef.current;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const curUv = isBottom ? bottomUvSpecRef.current : topUvSpecRef.current;
+      const curHist = isBottom ? bottomHistoryRef.current : historyRef.current;
+      const curBase = isBottom ? sceneRef.current.bottomBaseColor : sceneRef.current.baseColor;
+
       const isEraser = !forceBrush && tool === 'eraser';
       let targetLayerId = activePaintLayerRef.current;
 
       if (phase === 'start') {
-        const sel = layers.find((l) => l.id === selectedLayerId);
-        if (editingMask && sel?.mask?.enabled) {
+        activePaintSlotRef.current = slot;
+        const sel = curLayers.find((l) => l.id === curSelId);
+        if (editingMask && slot === activeSlotRef.current && sel?.mask?.enabled) {
           const snap = storeRef.current.snapshotBuffer(sel.mask.bufferKey);
           if (snap) activePaintBackupRef.current = { key: sel.mask.bufferKey, snap };
           targetLayerId = sel.id;
@@ -568,7 +769,7 @@ export function App() {
           storeRef.current.getOrCreate(newKey);
           const newPaint: PaintLayer = {
             id: createId('paint'),
-            name: `Paint Layer ${layers.filter((l) => l.type === 'paint').length + 1}`,
+            name: `Paint Layer ${curLayers.filter((l) => l.type === 'paint').length + 1}`,
             type: 'paint',
             visible: true,
             locked: false,
@@ -579,12 +780,12 @@ export function App() {
             mask: null,
             bufferKey: newKey,
           };
-          setLayers((prev) => [...prev, newPaint]);
-          setSelectedLayerId(newPaint.id);
-          setEditingMask(false);
+          setTarget((prev) => [...prev, newPaint]);
+          setSel(newPaint.id);
+          if (slot === activeSlotRef.current) setEditingMask(false);
           targetLayerId = newPaint.id;
           activePaintBackupRef.current = null;
-          showToast('Auto-created Paint Layer');
+          showToast(isBottom ? 'Auto-created Pants Paint Layer' : 'Auto-created Paint Layer');
         }
         activePaintLayerRef.current = targetLayerId;
       }
@@ -593,7 +794,7 @@ export function App() {
         if (activePaintBackupRef.current) {
           const b = new Map<string, HTMLCanvasElement>();
           b.set(activePaintBackupRef.current.key, activePaintBackupRef.current.snap);
-          historyRef.current.push({ layers, baseColor: scene.baseColor, buffers: b });
+          curHist.push({ layers: curLayers, baseColor: curBase, buffers: b });
           setHistoryTick((t) => t + 1);
           activePaintBackupRef.current = null;
         }
@@ -601,21 +802,26 @@ export function App() {
         return;
       }
 
-      const layer = layers.find((l) => l.id === targetLayerId);
-      if (editingMask && layer?.mask?.enabled) {
+      const layer = curLayers.find((l) => l.id === targetLayerId);
+      if (editingMask && slot === activeSlotRef.current && layer?.mask?.enabled) {
         const buf = storeRef.current.getOrCreate(layer.mask.bufferKey);
-        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: true, uvSpec });
+        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: true, uvSpec: curUv });
       } else if (layer?.type === 'paint') {
         const buf = storeRef.current.getOrCreate(layer.bufferKey);
-        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: false, uvSpec });
+        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: false, uvSpec: curUv });
       }
-      scheduleComposite();
+      scheduleCompositeForSlot(slot);
     },
-    [brush, editingMask, layers, scene.baseColor, scheduleComposite, selectedLayerId, showToast, tool, uvSpec]
+    [brush, editingMask, scheduleCompositeForSlot, showToast, tool]
   );
 
   const handlePaint3DStroke = useCallback(
-    (uv0: { u: number; v: number }, uv1: { u: number; v: number }, phase: 'start' | 'move' | 'end') => {
+    (
+      uv0: { u: number; v: number },
+      uv1: { u: number; v: number },
+      phase: 'start' | 'move' | 'end',
+      slot: GarmentSlot
+    ) => {
       // Three.js UV (0..1 bottom-left) -> canonical canvas (0..2048 top-left)
       handleBrushStroke(
         uv0.u * CANVAS_SIZE,
@@ -623,7 +829,8 @@ export function App() {
         uv1.u * CANVAS_SIZE,
         (1 - uv1.v) * CANVAS_SIZE,
         phase,
-        true
+        true,
+        slot
       );
     },
     [handleBrushStroke]
@@ -631,7 +838,10 @@ export function App() {
 
   const handleConvertShapeToPath = useCallback(
     (id: string) => {
-      const layer = layers.find((l) => l.id === id);
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const layer = curLayers.find((l) => l.id === id);
       if (!layer || layer.type !== 'shape') return;
       pushHistory();
       const { nodes, closed } = shapeToBezierNodes(layer);
@@ -651,16 +861,20 @@ export function App() {
         fill: structuredClone(layer.fill),
         stroke: structuredClone(layer.stroke),
       };
-      setLayers((prev) => prev.map((l) => (l.id === id ? pathLayer : l)));
+      setTarget((prev) => prev.map((l) => (l.id === id ? pathLayer : l)));
       setTool('node');
       showToast('Converted to editable Bézier Path — drag nodes!');
     },
-    [layers, pushHistory, showToast]
+    [pushHistory, showToast]
   );
 
   const handleConvertSvgToPaths = useCallback(
     (id: string) => {
-      const layer = layers.find((l) => l.id === id);
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const layer = curLayers.find((l) => l.id === id);
       if (!layer || layer.type !== 'svg') return;
       const converted = parseSvgToPathLayers(
         layer.markup,
@@ -675,24 +889,26 @@ export function App() {
         return;
       }
       pushHistory();
-      setLayers((prev) => {
+      setTarget((prev) => {
         const idx = prev.findIndex((l) => l.id === id);
         const next = [...prev];
         next.splice(idx, 1, ...converted);
         return next;
       });
-      setSelectedLayerId(converted[converted.length - 1].id);
+      setSel(converted[converted.length - 1].id);
       setTool('node');
       showToast(`Split SVG into ${converted.length} editable path layers`);
     },
-    [layers, pushHistory, showToast]
+    [pushHistory, showToast]
   );
 
   const handleAlignLayerToPanel = useCallback(
     (id: string, panelId: PanelId) => {
-      const layer = layers.find((l) => l.id === id);
+      const curLayers = activeSlotRef.current === 'bottom' ? bottomLayersRef.current : layersRef.current;
+      const layer = curLayers.find((l) => l.id === id);
       if (!layer || !('transform' in layer)) return;
       const p = uvSpec.panels[panelId];
+      if (!p) return;
       const yOffset = panelId === 'front' || panelId === 'back' ? -60 : 0;
       updateLayer(
         id,
@@ -700,19 +916,24 @@ export function App() {
         true
       );
     },
-    [layers, updateLayer, uvSpec]
+    [updateLayer, uvSpec]
   );
 
   const handleAddSvgFromLibrary = useCallback(
     (item: SvgLibraryItem, targetPanel: PanelId, asPaths: boolean) => {
-      const p = uvSpec.panels[targetPanel];
-      const size = item.category === 'Stripes' ? 880 : 280;
+      const p = uvSpec.panels[targetPanel] ?? uvSpec.panels[uvSpec.panelOrder[0]];
+      if (!p) return;
+      const isBottom = activeSlotRef.current === 'bottom';
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const size = item.category === 'Stripes' ? (isBottom ? 420 : 880) : isBottom ? 220 : 280;
+      const yOff = isBottom ? -120 : -40;
       if (asPaths) {
-        const parsed = parseSvgToPathLayers(item.markup, p.centerX, p.centerY - 40, size, size, item.name);
+        const parsed = parseSvgToPathLayers(item.markup, p.centerX, p.centerY + yOff, size, size, item.name);
         if (parsed.length > 0) {
           pushHistory();
-          setLayers((prev) => [...prev, ...parsed]);
-          setSelectedLayerId(parsed[parsed.length - 1].id);
+          setTarget((prev) => [...prev, ...parsed]);
+          setSel(parsed[parsed.length - 1].id);
           setTool('node');
           showToast(`Added ${parsed.length} editable paths`);
           return;
@@ -732,7 +953,7 @@ export function App() {
         markup: item.markup,
         tintEnabled: false,
         tintColor: fgColor,
-        transform: { x: p.centerX, y: p.centerY - 40, width: size, height: size, rotation: 0 },
+        transform: { x: p.centerX, y: p.centerY + yOff, width: size, height: size, rotation: 0 },
       };
       createLayer(newSvg, true);
       setTool('select');
@@ -742,7 +963,10 @@ export function App() {
   );
 
   const handleFilesImport = useCallback(
-    (files: FileList, worldX = uvSpec.panels.front.centerX, worldY = uvSpec.panels.front.centerY - 40) => {
+    (files: FileList, worldX?: number, worldY?: number) => {
+      const firstPanel = uvSpec.panels[uvSpec.panelOrder[0]];
+      const wx = worldX ?? firstPanel?.centerX ?? CANVAS_SIZE * 0.5;
+      const wy = worldY ?? (firstPanel ? firstPanel.centerY - 40 : CANVAS_SIZE * 0.5);
       Array.from(files).forEach((file) => {
         const name = file.name.replace(/\.[^.]+$/, '');
         if (file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg')) {
@@ -763,7 +987,7 @@ export function App() {
               markup,
               tintEnabled: false,
               tintColor: fgColor,
-              transform: { x: worldX, y: worldY, width: 320, height: 320, rotation: 0 },
+              transform: { x: wx, y: wy, width: 320, height: 320, rotation: 0 },
             };
             createLayer(svgLayer, true);
             setTool('select');
@@ -794,7 +1018,7 @@ export function App() {
                 src,
                 naturalWidth: img.naturalWidth,
                 naturalHeight: img.naturalHeight,
-                transform: { x: worldX, y: worldY, width: w, height: h, rotation: 0 },
+                transform: { x: wx, y: wy, width: w, height: h, rotation: 0 },
               };
               createLayer(imgLayer, true);
               setTool('select');
@@ -814,23 +1038,43 @@ export function App() {
       const preset = STUDIO_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       historyRef.current.clear();
+      bottomHistoryRef.current.clear();
       const built = preset.buildLayers();
       for (const l of built) {
         if (l.type === 'paint') storeRef.current.getOrCreate(l.bufferKey);
       }
+      const nextBottom = preset.bottomGarment ?? 'none';
+      const nextBottomColor = preset.bottomBaseColor ?? '#252b36';
+      const nextBottomFabric = preset.bottomFabric ?? 'heavy-pique';
+      const builtBottom =
+        nextBottom !== 'none'
+          ? preset.buildBottomLayers
+            ? preset.buildBottomLayers()
+            : buildDefaultBottomLayers(nextBottom, nextBottomColor)
+          : [];
+      for (const l of builtBottom) {
+        if (l.type === 'paint') storeRef.current.getOrCreate(l.bufferKey);
+      }
+
       setProjectName(preset.name);
       setScene((s) => ({
         ...s,
+        activeSlot: 'top',
         garment: preset.garment,
         collar: preset.collar,
         fabric: preset.fabric,
         baseColor: preset.baseColor,
-        showFullKit:
-          preset.showFullKit ??
-          (preset.garment === 'soccer-jersey' || preset.garment === 'long-sleeve'),
+        bottomGarment: nextBottom,
+        bottomFabric: nextBottomFabric,
+        bottomBaseColor: nextBottomColor,
+        showFullKit: nextBottom !== 'none',
       }));
       setLayers(built);
       setSelectedLayerId(built[built.length - 1]?.id ?? null);
+      if (builtBottom.length > 0) {
+        setBottomLayers(builtBottom);
+        setSelectedBottomLayerId(builtBottom[builtBottom.length - 1]?.id ?? null);
+      }
       setEditingMask(false);
       setHistoryTick((t) => t + 1);
       showToast(`Loaded "${preset.name}"`);
@@ -838,27 +1082,36 @@ export function App() {
     [showToast]
   );
 
-  // Exports
+  // Exports (active slot UV texture & SVG)
   const handleExportTexturePng = useCallback(
     (res: 1024 | 2048 | 4096) => {
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const curBase = isBottom ? sceneRef.current.bottomBaseColor : sceneRef.current.baseColor;
       const tempTargets = makeTargets(res);
-      compositeLayerStack(layers, storeRef.current, uvSpec, scene.baseColor, 0.88, tempTargets, res, false);
+      compositeLayerStack(curLayers, storeRef.current, uvSpec, curBase, 0.88, tempTargets, res, false);
       tempTargets.color.toBlob((blob) => {
-        if (blob) downloadBlob(blob, `${projectName.toLowerCase().replace(/\s+/g, '-')}-uv-${res}.png`);
+        if (blob) {
+          const suffix = isBottom ? 'pants-uv' : 'uv';
+          downloadBlob(blob, `${projectName.toLowerCase().replace(/\s+/g, '-')}-${suffix}-${res}.png`);
+        }
       }, 'image/png');
-      showToast(`Exported ${res}px UV texture PNG`);
+      showToast(`Exported ${res}px ${isBottom ? 'pants ' : ''}UV texture PNG`);
     },
-    [layers, projectName, scene.baseColor, showToast, uvSpec]
+    [projectName, showToast, uvSpec]
   );
 
   const handleExportSvg = useCallback(() => {
-    const svg = exportLayersToSvg(layers, storeRef.current, uvSpec, scene.baseColor);
+    const isBottom = activeSlotRef.current === 'bottom';
+    const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+    const curBase = isBottom ? sceneRef.current.bottomBaseColor : sceneRef.current.baseColor;
+    const svg = exportLayersToSvg(curLayers, storeRef.current, uvSpec, curBase);
     downloadBlob(
       new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
-      `${projectName.toLowerCase().replace(/\s+/g, '-')}-design.svg`
+      `${projectName.toLowerCase().replace(/\s+/g, '-')}-${isBottom ? 'pants-' : ''}design.svg`
     );
-    showToast('Exported composite SVG');
-  }, [layers, projectName, scene.baseColor, showToast, uvSpec]);
+    showToast(`Exported composite ${isBottom ? 'pants ' : ''}SVG`);
+  }, [projectName, showToast, uvSpec]);
 
   const handleExport3DSnapshot = useCallback(
     (transparent: boolean) => {
@@ -877,7 +1130,7 @@ export function App() {
 
   const handleSaveProjectJson = useCallback(() => {
     const keys: string[] = [];
-    for (const l of layers) {
+    for (const l of [...layers, ...bottomLayers]) {
       if (l.type === 'paint') keys.push(l.bufferKey);
       if (l.mask) keys.push(l.mask.bufferKey);
     }
@@ -886,6 +1139,7 @@ export function App() {
       name: projectName,
       scene,
       layers,
+      bottomLayers,
       paintBuffers: storeRef.current.serialize(keys),
     };
     downloadBlob(
@@ -893,7 +1147,7 @@ export function App() {
       `${projectName.toLowerCase().replace(/\s+/g, '-')}.loom.json`
     );
     showToast('Saved project file');
-  }, [layers, projectName, scene, showToast]);
+  }, [bottomLayers, layers, projectName, scene, showToast]);
 
   const handleOpenProjectFile = useCallback(
     async (file: File) => {
@@ -902,15 +1156,30 @@ export function App() {
         const proj = JSON.parse(text) as ProjectFile;
         await storeRef.current.loadFromDataUrls(proj.paintBuffers || {});
         setProjectName(proj.name || 'Imported Project');
+        const loadedBottom = proj.scene.bottomGarment ?? 'none';
+        const loadedBottomColor = proj.scene.bottomBaseColor ?? '#252b36';
         setScene((prev) => ({
           ...prev,
           ...proj.scene,
+          activeSlot: proj.scene.activeSlot ?? 'top',
+          bottomGarment: loadedBottom,
+          bottomFabric: proj.scene.bottomFabric ?? prev.bottomFabric,
+          bottomBaseColor: loadedBottomColor,
           mannequinModel: proj.scene.mannequinModel ?? 'mint',
           clothSim: proj.scene.clothSim ?? prev.clothSim,
         }));
         setLayers(proj.layers);
         setSelectedLayerId(proj.layers[proj.layers.length - 1]?.id ?? null);
+        if (proj.bottomLayers?.length) {
+          setBottomLayers(proj.bottomLayers);
+          setSelectedBottomLayerId(proj.bottomLayers[proj.bottomLayers.length - 1]?.id ?? null);
+        } else if (loadedBottom !== 'none') {
+          const defB = buildDefaultBottomLayers(loadedBottom, loadedBottomColor);
+          setBottomLayers(defB);
+          setSelectedBottomLayerId(defB[defB.length - 1]?.id ?? null);
+        }
         historyRef.current.clear();
+        bottomHistoryRef.current.clear();
         setHistoryTick((t) => t + 1);
         showToast(`Opened "${proj.name}"`);
       } catch {
@@ -949,13 +1218,13 @@ export function App() {
         setBgColor(fgColor);
       } else if (key === '[') setBrush((b) => ({ ...b, size: Math.max(4, b.size - 8) }));
       else if (key === ']') setBrush((b) => ({ ...b, size: Math.min(240, b.size + 8) }));
-      else if ((key === 'delete' || key === 'backspace') && tool !== 'node' && selectedLayerId) {
-        handleDeleteLayer(selectedLayerId);
+      else if ((key === 'delete' || key === 'backspace') && tool !== 'node' && activeSelectedLayerId) {
+        handleDeleteLayer(activeSelectedLayerId);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [bgColor, fgColor, handleDeleteLayer, handleRedo, handleUndo, selectedLayerId, tool]);
+  }, [activeSelectedLayerId, bgColor, fgColor, handleDeleteLayer, handleRedo, handleUndo, tool]);
 
   // Split Divider Drag
   useEffect(() => {
@@ -976,7 +1245,7 @@ export function App() {
     };
   }, []);
 
-  const selectedLayer = layers.find((l) => l.id === selectedLayerId) || null;
+  const selectedLayer = activeLayers.find((l) => l.id === activeSelectedLayerId) || null;
   void historyTick;
 
   const show3D = isMobile ? mobileTab === '3d' : layout !== '2d';
@@ -999,7 +1268,7 @@ export function App() {
     select: 'Click to select · Drag handles to scale/rotate · Alt disables snap',
     node: 'Drag anchors or handles · Click curve to insert node · Double-click toggles smooth',
     pen: 'Click for corner · Drag for Bézier curve · Click first anchor or Enter to close',
-    brush: 'Drag to paint on active layer (or 3D shirt!) · [ / ] brush size · Sym X mirrors',
+    brush: 'Drag to paint on active layer (or 3D garment!) · [ / ] brush size · Sym X mirrors',
     eraser: 'Drag to erase pixels or hide mask area · [ / ] size',
     rect: 'Drag to draw rectangle · Shift for square · Convert to Path in Properties',
     ellipse: 'Drag to draw ellipse · Shift for circle',
@@ -1019,11 +1288,11 @@ export function App() {
         projectName={projectName}
         layout={layout}
         garment={scene.garment}
-        canUndo={historyRef.current.canUndo()}
-        canRedo={historyRef.current.canRedo()}
+        canUndo={activeHistoryRef.current.canUndo()}
+        canRedo={activeHistoryRef.current.canRedo()}
         onChangeName={setProjectName}
         onChangeLayout={setLayout}
-        onChangeGarment={(g: GarmentType) => setScene((s) => ({ ...s, garment: g }))}
+        onChangeGarment={(g: GarmentType) => handleUpdateScene({ garment: g })}
         onLoadPreset={handleLoadPreset}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -1069,8 +1338,10 @@ export function App() {
               scene={scene}
               textureTargets={targetsRef.current}
               textureVersion={textureVersion}
+              bottomTextureTargets={bottomTargetsRef.current}
+              bottomTextureVersion={bottomTextureVersion}
               paused={is3DPaused}
-              onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+              onUpdateScene={handleUpdateScene}
               onPaint3DStroke={handlePaint3DStroke}
               onTriggerMotionUpload={() => motionInputRef.current?.click()}
               onNotify={showToast}
@@ -1090,8 +1361,8 @@ export function App() {
           {show2D && (
             <div style={{ flex: isMobile ? '1 1 100%' : '1 1 0%', display: 'flex', minWidth: 0, minHeight: 0 }}>
               <Canvas2D
-                layers={layers}
-                selectedLayerId={selectedLayerId}
+                layers={activeLayers}
+                selectedLayerId={activeSelectedLayerId}
                 editingMask={editingMask}
                 tool={tool}
                 brush={brush}
@@ -1099,13 +1370,17 @@ export function App() {
                 scene={scene}
                 uvSpec={uvSpec}
                 store={storeRef.current}
-                textureTargets={targetsRef.current}
-                textureVersion={textureVersion}
+                textureTargets={activeTargets}
+                textureVersion={activeTextureVersion}
                 selectedNodeId={selectedNodeId}
+                activeSlot={activeSlot}
+                hasBottom={hasBottom}
+                onSwitchSlot={handleSwitchSlot}
                 isMobile={isMobile}
                 is3DPaused={is3DPaused}
                 onSelectLayer={(id) => {
-                  setSelectedLayerId(id);
+                  if (activeSlot === 'bottom') setSelectedBottomLayerId(id);
+                  else setSelectedLayerId(id);
                   setEditingMask(false);
                 }}
                 onSelectNode={setSelectedNodeId}
@@ -1117,7 +1392,7 @@ export function App() {
                   setTool('brush');
                   showToast(`Sampled ${hex}`);
                 }}
-                onUpdateScene={(patch) => setScene((s) => ({ ...s, ...patch }))}
+                onUpdateScene={handleUpdateScene}
                 onDropFiles={handleFilesImport}
                 onCursorMove={(x, y, panel) => {
                   if (!isMobile) setCursorInfo({ x: Math.round(x), y: Math.round(y), panel });
@@ -1158,14 +1433,18 @@ export function App() {
             {effectiveInspectorTab === 'layers' && (
               <>
                 <LayersPanel
-                  layers={layers}
-                  selectedLayerId={selectedLayerId}
+                  layers={activeLayers}
+                  selectedLayerId={activeSelectedLayerId}
                   editingMask={editingMask}
                   store={storeRef.current}
                   uvSpec={uvSpec}
-                  textureVersion={textureVersion}
+                  textureVersion={activeTextureVersion}
+                  activeSlot={activeSlot}
+                  hasBottom={hasBottom}
+                  onSwitchSlot={handleSwitchSlot}
                   onSelectLayer={(id, editMask = false) => {
-                    setSelectedLayerId(id);
+                    if (activeSlot === 'bottom') setSelectedBottomLayerId(id);
+                    else setSelectedLayerId(id);
                     setEditingMask(editMask);
                   }}
                   onUpdateLayer={updateLayer}
@@ -1192,7 +1471,7 @@ export function App() {
                     onConvertShapeToPath={handleConvertShapeToPath}
                     onConvertSvgToPaths={handleConvertSvgToPaths}
                     onClearPaintLayer={(id) => {
-                      const l = layers.find((x) => x.id === id);
+                      const l = activeLayers.find((x) => x.id === id);
                       if (l?.type === 'paint') {
                         pushHistory([l.bufferKey]);
                         storeRef.current.clear(l.bufferKey);
@@ -1222,7 +1501,7 @@ export function App() {
                   onConvertShapeToPath={handleConvertShapeToPath}
                   onConvertSvgToPaths={handleConvertSvgToPaths}
                   onClearPaintLayer={(id) => {
-                    const l = layers.find((x) => x.id === id);
+                    const l = activeLayers.find((x) => x.id === id);
                     if (l?.type === 'paint') {
                       pushHistory([l.bufferKey]);
                       storeRef.current.clear(l.bufferKey);
@@ -1239,7 +1518,13 @@ export function App() {
             {effectiveInspectorTab === 'scene' && (
               <ScenePanel
                 scene={scene}
-                onUpdateScene={(p) => setScene((s) => ({ ...s, ...p }))}
+                onUpdateScene={handleUpdateScene}
+                onSwitchSlot={handleSwitchSlot}
+                onEditBottomIn2D={() => {
+                  handleSwitchSlot('bottom');
+                  if (isMobile) handleMobileTab('2d');
+                  else if (layout === '3d') setLayout('split');
+                }}
                 onTriggerMotionUpload={() => motionInputRef.current?.click()}
                 onResetCloth={() => {
                   viewport3DRef.current?.resetCloth();
@@ -1310,7 +1595,9 @@ export function App() {
           <span>
             {cursorInfo.x}, {cursorInfo.y}
           </span>
-          <span>{layers.length} layers</span>
+          <span>
+            {activeSlot === 'bottom' ? 'Pants' : 'Top'} · {activeLayers.length} layers
+          </span>
           <span>{scene.textureQuality}px</span>
         </div>
       </footer>
@@ -1352,6 +1639,7 @@ export function App() {
 
       {showAssets && (
         <AssetsModal
+          uvSpec={uvSpec}
           onClose={() => setShowAssets(false)}
           onAddSvg={handleAddSvgFromLibrary}
           onUploadFile={() => fileInputRef.current?.click()}

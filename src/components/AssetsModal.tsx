@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Upload, X } from 'lucide-react';
 import { SVG_LIBRARY } from '../data/svgLibrary';
 import type { SvgLibraryItem } from '../data/svgLibrary';
-import type { PanelId } from '../types/studio';
+import type { GarmentUVSpec, PanelId } from '../types/studio';
 
 interface AssetsModalProps {
+  uvSpec: GarmentUVSpec;
   onClose: () => void;
   onAddSvg: (item: SvgLibraryItem, targetPanel: PanelId, asPaths: boolean) => void;
   onUploadFile: () => void;
@@ -12,10 +13,20 @@ interface AssetsModalProps {
 
 const CATEGORIES: Array<'All' | SvgLibraryItem['category']> = ['All', 'Crests', 'Icons', 'Stripes', 'Graphics'];
 
-export function AssetsModal({ onClose, onAddSvg, onUploadFile }: AssetsModalProps) {
+export function AssetsModal({ uvSpec, onClose, onAddSvg, onUploadFile }: AssetsModalProps) {
+  const availablePanels = uvSpec.panelOrder.filter((id) => {
+    const p = uvSpec.panels[id];
+    return p && p.outline.length > 0 && id !== 'collar' && id !== 'cuffs' && id !== 'waistband' && id !== 'legCuffs';
+  });
   const [category, setCategory] = useState<'All' | SvgLibraryItem['category']>('All');
-  const [targetPanel, setTargetPanel] = useState<PanelId>('front');
+  const [targetPanel, setTargetPanel] = useState<PanelId>(availablePanels[0] ?? uvSpec.panelOrder[0]);
   const [asPaths, setAsPaths] = useState(false);
+
+  useEffect(() => {
+    if (!availablePanels.includes(targetPanel) && availablePanels[0]) {
+      setTargetPanel(availablePanels[0]);
+    }
+  }, [availablePanels, targetPanel]);
 
   const items = category === 'All' ? SVG_LIBRARY : SVG_LIBRARY.filter((i) => i.category === category);
 
@@ -59,10 +70,11 @@ export function AssetsModal({ onClose, onAddSvg, onUploadFile }: AssetsModalProp
               onChange={(e) => setTargetPanel(e.target.value as PanelId)}
               aria-label="Insert onto panel"
             >
-              <option value="front">Insert → Front</option>
-              <option value="back">Insert → Back</option>
-              <option value="leftSleeve">Insert → Left Sleeve</option>
-              <option value="rightSleeve">Insert → Right Sleeve</option>
+              {availablePanels.map((pid) => (
+                <option key={pid} value={pid}>
+                  Insert → {uvSpec.panels[pid]?.shortLabel ?? pid}
+                </option>
+              ))}
             </select>
 
             <button

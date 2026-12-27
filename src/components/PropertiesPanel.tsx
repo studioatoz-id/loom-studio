@@ -558,18 +558,27 @@ export function PropertiesPanel({
           </div>
 
           <div className="prop-grid-4" style={{ marginBottom: 7 }}>
-            {(['front', 'back', 'leftSleeve', 'rightSleeve'] as PanelId[]).map((pid) => (
-              <button
-                key={pid}
-                className="toggle-chip"
-                style={{ justifyContent: 'center', fontSize: 9.5, padding: '0 4px' }}
-                onClick={() => onAlignLayerToPanel(layer.id, pid)}
-                title={`Center layer on ${uvSpec.panels[pid].label}`}
-              >
-                <AlignCenterHorizontal size={10} />
-                {pid === 'leftSleeve' ? 'L Slv' : pid === 'rightSleeve' ? 'R Slv' : pid.charAt(0).toUpperCase() + pid.slice(1)}
-              </button>
-            ))}
+            {uvSpec.panelOrder
+              .filter((pid) => {
+                const p = uvSpec.panels[pid];
+                return p && p.outline.length > 0 && pid !== 'collar' && pid !== 'cuffs' && pid !== 'waistband' && pid !== 'legCuffs';
+              })
+              .slice(0, 4)
+              .map((pid) => {
+                const p = uvSpec.panels[pid]!;
+                return (
+                  <button
+                    key={pid}
+                    className="toggle-chip"
+                    style={{ justifyContent: 'center', fontSize: 9.5, padding: '0 4px' }}
+                    onClick={() => onAlignLayerToPanel(layer.id, pid)}
+                    title={`Center layer on ${p.label}`}
+                  >
+                    <AlignCenterHorizontal size={10} />
+                    {p.shortLabel}
+                  </button>
+                );
+              })}
           </div>
 
           {!compact && (
@@ -656,12 +665,15 @@ export function PropertiesPanel({
               }
             >
               <option value="all">Full Garment (All)</option>
-              <option value="front">Front Panel</option>
-              <option value="back">Back Panel</option>
-              <option value="leftSleeve">Left Sleeve</option>
-              <option value="rightSleeve">Right Sleeve</option>
-              <option value="collar">Collar Rib</option>
-              <option value="cuffs">Cuffs Trim</option>
+              {uvSpec.panelOrder.map((pid) => {
+                const p = uvSpec.panels[pid];
+                if (!p) return null;
+                return (
+                  <option key={pid} value={pid}>
+                    {p.label}
+                  </option>
+                );
+              })}
             </select>
           </div>
           <FillEditor
@@ -805,36 +817,33 @@ export function PropertiesPanel({
               </button>
             </div>
             <div className="prop-grid-2" style={{ marginBottom: 6 }}>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  const b = getPathBounds(layer.nodes, layer.closed);
-                  const dx = uvSpec.panels.front.centerX - b.cx;
-                  const dy = uvSpec.panels.front.centerY - b.cy;
-                  onUpdateLayer(
-                    layer.id,
-                    { nodes: transformNodes(layer.nodes, (x, y) => ({ x: x + dx, y: y + dy })) },
-                    true
+              {uvSpec.panelOrder
+                .filter((pid) => {
+                  const p = uvSpec.panels[pid];
+                  return p && p.outline.length > 0;
+                })
+                .slice(0, 2)
+                .map((pid) => {
+                  const p = uvSpec.panels[pid]!;
+                  return (
+                    <button
+                      key={pid}
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const b = getPathBounds(layer.nodes, layer.closed);
+                        const dx = p.centerX - b.cx;
+                        const dy = p.centerY - b.cy;
+                        onUpdateLayer(
+                          layer.id,
+                          { nodes: transformNodes(layer.nodes, (x, y) => ({ x: x + dx, y: y + dy })) },
+                          true
+                        );
+                      }}
+                    >
+                      Center {p.shortLabel}
+                    </button>
                   );
-                }}
-              >
-                Center Front
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  const b = getPathBounds(layer.nodes, layer.closed);
-                  const dx = uvSpec.panels.back.centerX - b.cx;
-                  const dy = uvSpec.panels.back.centerY - b.cy;
-                  onUpdateLayer(
-                    layer.id,
-                    { nodes: transformNodes(layer.nodes, (x, y) => ({ x: x + dx, y: y + dy })) },
-                    true
-                  );
-                }}
-              >
-                Center Back
-              </button>
+                })}
             </div>
             {selectedNodeId && (
               <div className="prop-grid-3">

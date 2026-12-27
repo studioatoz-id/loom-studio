@@ -12,6 +12,15 @@ export type GarmentType =
   | 'mha-jacket'
   | 'akatsuki-robe'
   | 'shino-jacket';
+export type GarmentSlot = 'top' | 'bottom';
+export type BottomGarmentType =
+  | 'none'
+  | 'athletic-shorts'
+  | 'straight-pants'
+  | 'slim-jeans'
+  | 'joggers'
+  | 'cargo-pants'
+  | 'wide-trousers';
 export type CollarStyle = 'crew' | 'v-neck' | 'mandarin' | 'polo' | 'high-collar';
 export type FabricType = 'athletic-mesh' | 'cotton-jersey' | 'heavy-pique' | 'satin-sub';
 export type LightingPreset = 'studio' | 'dramatic' | 'daylight';
@@ -34,7 +43,19 @@ export interface ClothSimSettings {
   gravity: number; // m/s² (0..16)
 }
 
-export type PanelId = 'front' | 'back' | 'leftSleeve' | 'rightSleeve' | 'collar' | 'cuffs';
+export type PanelId =
+  | 'front'
+  | 'back'
+  | 'leftSleeve'
+  | 'rightSleeve'
+  | 'collar'
+  | 'cuffs'
+  | 'leftFrontLeg'
+  | 'rightFrontLeg'
+  | 'leftBackLeg'
+  | 'rightBackLeg'
+  | 'waistband'
+  | 'legCuffs';
 
 export type ToolId =
   | 'select'
@@ -253,13 +274,19 @@ export interface UVPanelPolygon {
 }
 
 export interface GarmentUVSpec {
-  garment: GarmentType;
+  garment: GarmentType | BottomGarmentType;
+  slot: GarmentSlot;
   size: number; // 2048
-  panels: Record<PanelId, UVPanelPolygon>;
+  panelOrder: PanelId[];
+  panels: Partial<Record<PanelId, UVPanelPolygon>>;
 }
 
 export interface SceneSettings {
   garment: GarmentType;
+  activeSlot: GarmentSlot;
+  bottomGarment: BottomGarmentType;
+  bottomFabric: FabricType;
+  bottomBaseColor: string;
   collar: CollarStyle;
   fabric: FabricType;
   fabricStrength: number; // 0..1.5 normal/weave intensity
@@ -294,6 +321,7 @@ export interface ProjectFile {
   name: string;
   scene: SceneSettings;
   layers: Layer[];
+  bottomLayers?: Layer[];
   paintBuffers: Record<string, string>; // PNG data URLs
 }
 

@@ -21,7 +21,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { BLEND_MODE_OPTIONS } from '../types/studio';
-import type { BlendMode, GarmentUVSpec, Layer } from '../types/studio';
+import type { BlendMode, GarmentSlot, GarmentUVSpec, Layer } from '../types/studio';
 import { renderLayerThumbnail } from '../editor/compositor';
 import type { RasterBufferStore } from '../editor/brush';
 
@@ -32,6 +32,9 @@ interface LayersPanelProps {
   store: RasterBufferStore;
   uvSpec: GarmentUVSpec;
   textureVersion: number;
+  activeSlot: GarmentSlot;
+  hasBottom: boolean;
+  onSwitchSlot: (slot: GarmentSlot) => void;
   onSelectLayer: (id: string, editMask?: boolean) => void;
   onUpdateLayer: (id: string, patch: Partial<Layer>, recordHistory?: boolean) => void;
   onAddPaintLayer: () => void;
@@ -128,6 +131,9 @@ export function LayersPanel({
   store,
   uvSpec,
   textureVersion,
+  activeSlot,
+  hasBottom,
+  onSwitchSlot,
   onSelectLayer,
   onUpdateLayer,
   onAddPaintLayer,
@@ -161,6 +167,30 @@ export function LayersPanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {/* Garment Slot Switcher */}
+      <div style={{ padding: '6px 8px 0', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="segmented" style={{ width: '100%' }}>
+          <button
+            id="layers-slot-top"
+            className={`segmented-btn ${activeSlot === 'top' ? 'active' : ''}`}
+            style={{ flex: 1 }}
+            onClick={() => onSwitchSlot('top')}
+          >
+            Top
+          </button>
+          <button
+            id="layers-slot-bottom"
+            className={`segmented-btn ${activeSlot === 'bottom' ? 'active' : ''}`}
+            style={{ flex: 1 }}
+            disabled={!hasBottom}
+            title={hasBottom ? 'Edit lower-body garment layers' : 'Select a pants style in Scene first'}
+            onClick={() => onSwitchSlot('bottom')}
+          >
+            Pants
+          </button>
+        </div>
+      </div>
+
       {/* Blend Mode & Opacity Controls */}
       <div className="layers-controls">
         <div className="layer-blend-row">

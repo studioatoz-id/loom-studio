@@ -1153,7 +1153,7 @@ export function buildBoneFittedColliders(
   const pLKnee = wp(bones.leftLeg);
   const pRKnee = wp(bones.rightLeg);
 
-  const shortsBoost = showFullKit ? 0.005 : 0.0;
+  const shortsBoost = showFullKit ? 0.011 : 0.0;
   const hasVerts = verts.length > 30;
 
   // 1. Pelvis, Lower Abdomen & Glutes (front edge anchored at zMax, back edge anchored at zMin!)
@@ -1163,10 +1163,10 @@ export function buildBoneFittedColliders(
   const pelR = clamp((pelFront - pelBack) * 0.49, 0.095, 0.132);
   const pelHalfX = pel?.found ? clamp(pel.halfW - pelR * 0.72, 0.045, 0.088) : 0.072;
   const pelZ = 0.5 * (pelFront + pelBack);
-  addCapsule('pelvis_core', bones.hips, new THREE.Vector3(-pelHalfX, pHips.y - 0.015, pelZ), new THREE.Vector3(pelHalfX, pHips.y - 0.015, pelZ), pelR + shortsBoost * 0.4, { isTorso: true });
-  addCapsule('pelvis_front', bones.hips, new THREE.Vector3(-0.072, pHips.y + 0.028, pelFront - 0.076), new THREE.Vector3(0.072, pHips.y + 0.028, pelFront - 0.076), 0.076, { isTorso: true });
-  addCapsule('glute_core', bones.hips, new THREE.Vector3(-0.075, pHips.y - 0.016, pelBack + 0.082), new THREE.Vector3(0.075, pHips.y - 0.016, pelBack + 0.082), 0.082 + shortsBoost * 0.4, { isTorso: true });
-  addCapsule('pelvis_lower', bones.hips, new THREE.Vector3(-0.074, pHips.y - 0.075, pelZ + 0.004), new THREE.Vector3(0.074, pHips.y - 0.075, pelZ + 0.004), pelR * 0.92 + shortsBoost * 0.4, { isTorso: true });
+  addCapsule('pelvis_core', bones.hips, new THREE.Vector3(-pelHalfX, pHips.y - 0.015, pelZ), new THREE.Vector3(pelHalfX, pHips.y - 0.015, pelZ), pelR + shortsBoost, { isTorso: true });
+  addCapsule('pelvis_front', bones.hips, new THREE.Vector3(-0.072, pHips.y + 0.028, pelFront - 0.076), new THREE.Vector3(0.072, pHips.y + 0.028, pelFront - 0.076), 0.076 + shortsBoost, { isTorso: true });
+  addCapsule('glute_core', bones.hips, new THREE.Vector3(-0.075, pHips.y - 0.016, pelBack + 0.082), new THREE.Vector3(0.075, pHips.y - 0.016, pelBack + 0.082), 0.082 + shortsBoost, { isTorso: true });
+  addCapsule('pelvis_lower', bones.hips, new THREE.Vector3(-0.074, pHips.y - 0.075, pelZ + 0.004), new THREE.Vector3(0.074, pHips.y - 0.075, pelZ + 0.004), pelR * 0.92 + shortsBoost * 0.9, { isTorso: true });
 
   // 2. Waist & Belly (front-anchored belly/ab capsules eliminate 100% of front-waist poke-through!)
   const wLow = hasVerts ? fitTorsoBandStats(verts, 0.99, 1.09, 0.19, isArmVert) : null;
@@ -1174,8 +1174,8 @@ export function buildBoneFittedColliders(
   const wLowB = wLow?.found ? wLow.zMin : -0.095;
   const wLowR = clamp((wLowF - wLowB) * 0.50, 0.084, 0.120);
   const wLowHX = wLow?.found ? clamp(wLow.halfW - wLowR * 0.72, 0.042, 0.082) : 0.060;
-  addCapsule('waist_low', bones.spine, new THREE.Vector3(-wLowHX, pSpine.y - 0.008, 0.5 * (wLowF + wLowB)), new THREE.Vector3(wLowHX, pSpine.y - 0.008, 0.5 * (wLowF + wLowB)), wLowR, { isTorso: true });
-  addCapsule('belly_front', bones.spine, new THREE.Vector3(-0.065, pSpine.y - 0.012, wLowF - 0.074), new THREE.Vector3(0.065, pSpine.y - 0.012, wLowF - 0.074), 0.075, { isTorso: true });
+  addCapsule('waist_low', bones.spine, new THREE.Vector3(-wLowHX, pSpine.y - 0.008, 0.5 * (wLowF + wLowB)), new THREE.Vector3(wLowHX, pSpine.y - 0.008, 0.5 * (wLowF + wLowB)), wLowR + shortsBoost * 0.9, { isTorso: true });
+  addCapsule('belly_front', bones.spine, new THREE.Vector3(-0.065, pSpine.y - 0.012, wLowF - 0.074), new THREE.Vector3(0.065, pSpine.y - 0.012, wLowF - 0.074), 0.075 + shortsBoost, { isTorso: true });
 
   const wHigh = hasVerts ? fitTorsoBandStats(verts, 1.09, 1.18, 0.18, isArmVert) : null;
   const wHighF = wHigh?.found ? wHigh.zMax : 0.130;

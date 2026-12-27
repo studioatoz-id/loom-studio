@@ -4,6 +4,7 @@ import { CANVAS_SIZE } from '../types/studio';
 import type {
   BezierNode,
   BrushSettings,
+  GarmentSlot,
   GarmentUVSpec,
   Layer,
   PathLayer,
@@ -24,6 +25,7 @@ import {
   transformNodes,
 } from '../editor/bezier';
 import { findPanelAt, GARMENT_METRICS, mirrorXInPanel } from '../data/uvSpecs';
+import { BOTTOM_METRICS } from '../data/bottomSpecs';
 import { drawLayerContent, getChannelCanvas } from '../editor/compositor';
 import type { CompositeTargets, } from '../editor/compositor';
 import type { RasterBufferStore } from '../editor/brush';
@@ -42,6 +44,9 @@ interface Canvas2DProps {
   textureTargets: CompositeTargets;
   textureVersion: number;
   selectedNodeId: string | null;
+  activeSlot: GarmentSlot;
+  hasBottom: boolean;
+  onSwitchSlot: (slot: GarmentSlot) => void;
   onSelectLayer: (id: string | null) => void;
   onSelectNode: (id: string | null) => void;
   onUpdateLayer: (id: string, patch: Partial<Layer>, recordHistory?: boolean) => void;
@@ -167,6 +172,9 @@ export function Canvas2D({
   textureTargets,
   textureVersion,
   selectedNodeId,
+  activeSlot,
+  hasBottom,
+  onSwitchSlot,
   onSelectLayer,
   onSelectNode,
   onUpdateLayer,
@@ -411,7 +419,7 @@ export function Canvas2D({
       ctx.beginPath();
       ctx.rect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
       for (const p of Object.values(uvSpec.panels)) {
-        if (p.outline.length < 3) continue;
+        if (!p || p.outline.length < 3) continue;
         ctx.moveTo(p.outline[0].x, p.outline[0].y);
         for (let i = 1; i < p.outline.length; i++) ctx.lineTo(p.outline[i].x, p.outline[i].y);
         ctx.closePath();
@@ -424,7 +432,7 @@ export function Canvas2D({
     // Sewing pattern UV seam outlines + labels
     if (scene.showUVGuides) {
       for (const p of Object.values(uvSpec.panels)) {
-        if (p.outline.length < 3) continue;
+        if (!p || p.outline.length < 3) continue;
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(p.outline[0].x, p.outline[0].y);
@@ -444,7 +452,7 @@ export function Canvas2D({
         ctx.lineTo(p.centerX, p.bounds.y + p.bounds.h - 10);
         ctx.stroke();
 
-        if (scene.showWireframeUV && (p.id === 'front' || p.id === 'back')) {
+        if (scene.showWireframeUV && (p.id === 'front' || p.id === 'back' || p.id === 'leftFrontLeg' || p.id === 'rightFrontLeg')) {
           ctx.beginPath();
           ctx.setLineDash([]);
           ctx.strokeStyle = 'rgba(56, 152, 236, 0.18)';
@@ -475,15 +483,29 @@ export function Canvas2D({
         }
 
         // CAD drafting centimeter measurements along garment panels!
-        if (scene.showMeasurements && (p.id === 'front' || p.id === 'back' || (p.id === 'leftSleeve' && p.outline.length > 0))) {
-          const m = GARMENT_METRICS[scene.garment];
-          const isTorso = p.id === 'front' || p.id === 'back';
-          const widthCm = isTorso
-            ? `${(Math.max(m.halfWidthChest, m.halfWidthHem) * 200).toFixed(1)} cm`
-            : `${(Math.max(m.sleeveRadiusTopY, m.sleeveRadiusEnd) * 400).toFixed(1)} cm`;
-          const heightCm = isTorso
-            ? `${(m.torsoHeight * 100).toFixed(1)} cm`
-            : `${(m.sleeveLength * 100).toFixed(1)} cm`;
+        const isBottomLeg =
+          uvSpec.slot === 'bottom' &&
+          (p.id === 'leftFrontLeg' || p.id === 'leftBackLeg');
+        const isTopMeasure =
+          uvSpec.slot === 'top' &&
+          (p.id === 'front' || p.id === 'back' || (p.id === 'leftSleeve' && p.outline.length > 0));
+        if (scene.showMeasurements && (isTopMeasure || isBottomLeg)) {
+          let widthCm: string;
+          let heightCm: string;
+          if (uvSpec.slot === 'bottom' && scene.bottomGarment !== 'none') {
+            const bm = BOTTOM_METRICS[scene.bottomGarment];
+            widthCm = `${((bm.hemMinR + bm.thighEase) * 200).toFixed(1)} cm`;
+            heightCm = `${((bm.yWaist - bm.yHem) * 100).toFixed(1)} cm`;
+          } else {
+            const m = GARMENT_METRICS[scene.garment];
+            const isTorso = p.id === 'front' || p.id === 'back';
+            widthCm = isTorso
+              ? `${(Math.max(m.halfWidthChest, m.halfWidthHem) * 200).toFixed(1)} cm`
+              : `${(Math.max(m.sleeveRadiusTopY, m.sleeveRadiusEnd) * 400).toFixed(1)} cm`;
+            heightCm = isTorso
+              ? `${(m.torsoHeight * 100).toFixed(1)} cm`
+              : `${(m.sleeveLength * 100).toFixed(1)} cm`;
+          }
 
           ctx.save();
           ctx.strokeStyle = 'rgba(56, 152, 236, 0.52)';
@@ -505,8 +527,9 @@ export function Canvas2D({
           ctx.stroke();
           ctx.fillText(widthCm, p.centerX, by + 18 + (10 / zoom) * 0.4);
 
-          // Side height dimension (left edge for front/sleeve, right edge for back)
-          const sx = p.id === 'back' ? p.bounds.x + p.bounds.w + 22 : p.bounds.x - 22;
+          // Side height dimension (left edge for front/sleeve/leftFrontLeg, right edge for back)
+          const rightSide = p.id === 'back' || p.id === 'leftBackLeg';
+          const sx = rightSide ? p.bounds.x + p.bounds.w + 22 : p.bounds.x - 22;
           ctx.beginPath();
           ctx.moveTo(sx, p.bounds.y + 20);
           ctx.lineTo(sx, p.bounds.y + p.bounds.h - 20);
@@ -516,7 +539,7 @@ export function Canvas2D({
           ctx.lineTo(sx + 6, p.bounds.y + p.bounds.h - 20);
           ctx.stroke();
           ctx.save();
-          ctx.translate(sx + (p.id === 'back' ? 16 : -14), p.centerY);
+          ctx.translate(sx + (rightSide ? 16 : -14), p.centerY);
           ctx.rotate(-Math.PI / 2);
           ctx.fillText(heightCm, 0, 0);
           ctx.restore();
@@ -797,7 +820,7 @@ export function Canvas2D({
       onCreateLayer(
         {
           id: createId('fill'),
-          name: panelId === 'all' ? 'Fill Layer' : `${uvSpec.panels[panelId].shortLabel} Fill`,
+          name: panelId === 'all' ? 'Fill Layer' : `${uvSpec.panels[panelId]?.shortLabel ?? panelId} Fill`,
           type: 'fill',
           visible: true,
           locked: false,
@@ -1029,7 +1052,7 @@ export function Canvas2D({
     if (e.pointerType !== 'touch') {
       setCursorWorld({ x: pt.x, y: pt.y });
       const panelId = findPanelAt(uvSpec, pt.x, pt.y);
-      onCursorMove?.(pt.x, pt.y, panelId ? uvSpec.panels[panelId].shortLabel : null);
+      onCursorMove?.(pt.x, pt.y, panelId ? uvSpec.panels[panelId]?.shortLabel ?? null : null);
     }
 
     if (penDraft && !dragRef.current) {
@@ -1129,7 +1152,7 @@ export function Canvas2D({
         const pId = findPanelAt(uvSpec, nx, ny);
         if (pId && !e.altKey) {
           const p = uvSpec.panels[pId];
-          if (Math.abs(nx - p.centerX) < 16) nx = p.centerX;
+          if (p && Math.abs(nx - p.centerX) < 16) nx = p.centerX;
         }
         onUpdateLayer(drag.layerId, { transform: { ...layer.transform, x: nx, y: ny } }, false);
       }
@@ -1310,7 +1333,24 @@ export function Canvas2D({
       {/* Top HUD */}
       <div className="viewport-hud-top">
         <div className="hud-pill">
-          <span className="hud-label">2D UV Editor</span>
+          <button
+            id="uv-slot-top"
+            className={`hud-btn ${activeSlot === 'top' ? 'active' : ''}`}
+            onClick={() => onSwitchSlot('top')}
+            title="Edit Top garment UV layers"
+          >
+            Top
+          </button>
+          <button
+            id="uv-slot-bottom"
+            className={`hud-btn ${activeSlot === 'bottom' ? 'active' : ''}`}
+            disabled={!hasBottom}
+            style={!hasBottom ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
+            onClick={() => onSwitchSlot('bottom')}
+            title={hasBottom ? 'Edit Pants / Shorts UV layers' : 'Select pants in Scene first'}
+          >
+            Pants
+          </button>
           <div className="divider-v" style={{ height: 14 }} />
           <button
             className={`hud-btn ${scene.showUVGuides ? 'active' : ''}`}

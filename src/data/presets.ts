@@ -1,6 +1,7 @@
 import { createDefaultFill, createDefaultStroke, createId, SURFACE_FINISH_PRESETS } from '../types/studio';
-import type { CollarStyle, FabricType, GarmentType, Layer } from '../types/studio';
+import type { BottomGarmentType, CollarStyle, FabricType, GarmentType, Layer } from '../types/studio';
 import { UV_RECTS } from './uvSpecs';
+import { BOTTOM_UV_RECTS } from './bottomSpecs';
 import { SVG_LIBRARY } from './svgLibrary';
 
 export interface StudioPreset {
@@ -11,8 +12,205 @@ export interface StudioPreset {
   collar: CollarStyle;
   fabric: FabricType;
   baseColor: string;
+  bottomGarment?: BottomGarmentType;
+  bottomFabric?: FabricType;
+  bottomBaseColor?: string;
   showFullKit?: boolean;
   buildLayers: () => Layer[];
+  buildBottomLayers?: () => Layer[];
+}
+
+export function buildDefaultBottomLayers(
+  bottom: BottomGarmentType,
+  baseColor = '#252b36',
+  accentColor = '#e5e7eb',
+  cuffColor?: string
+): Layer[] {
+  const wb = BOTTOM_UV_RECTS.waistband;
+  const lc = BOTTOM_UV_RECTS.legCuffs;
+  const lf = BOTTOM_UV_RECTS.leftFrontLeg;
+  const rf = BOTTOM_UV_RECTS.rightFrontLeg;
+  const lb = BOTTOM_UV_RECTS.leftBackLeg;
+  const rb = BOTTOM_UV_RECTS.rightBackLeg;
+
+  const layers: Layer[] = [
+    {
+      id: createId('fill'),
+      name: bottom === 'athletic-shorts' ? 'Shorts Base Fabric' : 'Pants Base Fabric',
+      type: 'fill',
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal',
+      clipToBelow: false,
+      finish: { ...SURFACE_FINISH_PRESETS.fabric },
+      mask: null,
+      targetPanel: 'all',
+      fill: {
+        type: 'linear',
+        color: baseColor,
+        angle: 180,
+        stops: [
+          { offset: 0, color: baseColor },
+          { offset: 1, color: baseColor },
+        ],
+      },
+    },
+    {
+      id: createId('fill'),
+      name: 'Waistband Trim',
+      type: 'fill',
+      visible: true,
+      locked: false,
+      opacity: 0.92,
+      blendMode: 'normal',
+      clipToBelow: false,
+      finish: { ...SURFACE_FINISH_PRESETS.fabric },
+      mask: null,
+      targetPanel: 'waistband',
+      fill: createDefaultFill(cuffColor ?? baseColor),
+    },
+  ];
+
+  if (bottom === 'athletic-shorts' || bottom === 'joggers') {
+    const stripeW = bottom === 'joggers' ? 32 : 28;
+    // Outer seam stripes (u=1 maps to left edge on lf/lb where inseamOnLeft=false, right edge on rf/rb where inseamOnLeft=true)
+    const stripeRects = [
+      { name: 'Left Front Stripe', x: lf.x + lf.w * 0.04 + stripeW / 2, y: lf.y + lf.h * 0.5, h: lf.h * 0.96 },
+      { name: 'Right Front Stripe', x: rf.x + rf.w * 0.96 - stripeW / 2, y: rf.y + rf.h * 0.5, h: rf.h * 0.96 },
+      { name: 'Left Back Stripe', x: lb.x + lb.w * 0.04 + stripeW / 2, y: lb.y + lb.h * 0.5, h: lb.h * 0.96 },
+      { name: 'Right Back Stripe', x: rb.x + rb.w * 0.96 - stripeW / 2, y: rb.y + rb.h * 0.5, h: rb.h * 0.96 },
+    ];
+    for (const s of stripeRects) {
+      layers.push({
+        id: createId('shape'),
+        name: s.name,
+        type: 'shape',
+        visible: true,
+        locked: false,
+        opacity: 0.95,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
+        mask: null,
+        shape: 'rect',
+        fill: createDefaultFill(accentColor),
+        stroke: createDefaultStroke(false),
+        cornerRadius: 0,
+        sides: 4,
+        innerRadiusRatio: 0.5,
+        chevronDepth: 0.3,
+        transform: { x: s.x, y: s.y, width: stripeW, height: s.h, rotation: 0 },
+      });
+    }
+    if (cuffColor) {
+      layers.push({
+        id: createId('fill'),
+        name: 'Ankle Cuffs Rib',
+        type: 'fill',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        targetPanel: 'legCuffs',
+        fill: createDefaultFill(cuffColor),
+      });
+    }
+  } else if (bottom === 'wide-trousers') {
+    // Subtle tailored center-leg press creases
+    for (const [label, r] of [
+      ['Left Front Crease', lf],
+      ['Right Front Crease', rf],
+    ] as const) {
+      layers.push({
+        id: createId('shape'),
+        name: label,
+        type: 'shape',
+        visible: true,
+        locked: false,
+        opacity: 0.05,
+        blendMode: 'screen',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        shape: 'rect',
+        fill: createDefaultFill('#ffffff'),
+        stroke: createDefaultStroke(false),
+        cornerRadius: 0,
+        sides: 4,
+        innerRadiusRatio: 0.5,
+        chevronDepth: 0.3,
+        transform: { x: r.x + r.w * 0.5, y: r.y + r.h * 0.52, width: 12, height: r.h * 0.88, rotation: 0 },
+      });
+    }
+  } else if (bottom === 'slim-jeans') {
+    // Soft feathered vertical wash fade along each thigh (no hard oval knee-pad edge)
+    for (const [label, r] of [
+      ['Left Thigh Wash', lf],
+      ['Right Thigh Wash', rf],
+    ] as const) {
+      layers.push({
+        id: createId('shape'),
+        name: label,
+        type: 'shape',
+        visible: true,
+        locked: false,
+        opacity: 0.06,
+        blendMode: 'screen',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        shape: 'rect',
+        fill: {
+          type: 'linear',
+          color: '#dce8ff',
+          angle: 180,
+          stops: [
+            { offset: 0, color: 'rgba(220,232,255,0)' },
+            { offset: 0.4, color: '#dce8ff' },
+            { offset: 0.72, color: '#dce8ff' },
+            { offset: 1, color: 'rgba(220,232,255,0)' },
+          ],
+        },
+        stroke: createDefaultStroke(false),
+        cornerRadius: 60,
+        sides: 4,
+        innerRadiusRatio: 0.5,
+        chevronDepth: 0.3,
+        transform: { x: r.x + r.w * 0.5, y: r.y + r.h * 0.46, width: r.w * 0.58, height: r.h * 0.66, rotation: 0 },
+      });
+    }
+  }
+
+  // Subtle topstitch line along waistband bottom
+  layers.push({
+    id: createId('shape'),
+    name: 'Waistband Topstitch',
+    type: 'shape',
+    visible: true,
+    locked: false,
+    opacity: 0.45,
+    blendMode: 'normal',
+    clipToBelow: false,
+    finish: { ...SURFACE_FINISH_PRESETS.fabric },
+    mask: null,
+    shape: 'rect',
+    fill: createDefaultFill(accentColor),
+    stroke: createDefaultStroke(false),
+    cornerRadius: 0,
+    sides: 4,
+    innerRadiusRatio: 0.5,
+    chevronDepth: 0.3,
+    transform: { x: wb.x + wb.w * 0.5, y: wb.y + wb.h * 0.82, width: wb.w * 0.96, height: 6, rotation: 0 },
+  });
+
+  // Reference cuff band height usage safely so linter keeps lc used
+  void lc;
+
+  return layers;
 }
 
 const findSvg = (id: string) => SVG_LIBRARY.find((s) => s.id === id)!.markup;
@@ -31,6 +229,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'v-neck',
     fabric: 'athletic-mesh',
     baseColor: '#132038',
+    bottomGarment: 'athletic-shorts',
+    bottomFabric: 'athletic-mesh',
+    bottomBaseColor: '#132038',
+    buildBottomLayers: () => buildDefaultBottomLayers('athletic-shorts', '#132038', '#e5be5c', '#0d1729'),
     buildLayers: () => [
       {
         id: createId('fill'),
@@ -348,6 +550,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'crew',
     fabric: 'athletic-mesh',
     baseColor: '#f4f5f7',
+    bottomGarment: 'athletic-shorts',
+    bottomFabric: 'athletic-mesh',
+    bottomBaseColor: '#16161a',
+    buildBottomLayers: () => buildDefaultBottomLayers('athletic-shorts', '#16161a', '#f4f5f7', '#111114'),
     buildLayers: () => {
       const layers: Layer[] = [
         {
@@ -554,6 +760,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'crew',
     fabric: 'cotton-jersey',
     baseColor: '#22242a',
+    bottomGarment: 'cargo-pants',
+    bottomFabric: 'heavy-pique',
+    bottomBaseColor: '#2e3338',
+    buildBottomLayers: () => buildDefaultBottomLayers('cargo-pants', '#2e3338', '#5a626b'),
     buildLayers: () => [
       {
         id: createId('fill'),
@@ -659,6 +869,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'mandarin',
     fabric: 'satin-sub',
     baseColor: '#14171c',
+    bottomGarment: 'joggers',
+    bottomFabric: 'satin-sub',
+    bottomBaseColor: '#181b22',
+    buildBottomLayers: () => buildDefaultBottomLayers('joggers', '#181b22', '#e63946', '#111318'),
     buildLayers: () => [
       {
         id: createId('fill'),
@@ -790,6 +1004,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'crew',
     fabric: 'cotton-jersey',
     baseColor: '#e9ebef',
+    bottomGarment: 'straight-pants',
+    bottomFabric: 'cotton-jersey',
+    bottomBaseColor: '#2d3540',
+    buildBottomLayers: () => buildDefaultBottomLayers('straight-pants', '#2d3540', '#9aa5b4'),
     buildLayers: () => [
       {
         id: createId('fill'),
@@ -828,6 +1046,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'polo',
     fabric: 'heavy-pique',
     baseColor: '#1d4d3e',
+    bottomGarment: 'straight-pants',
+    bottomFabric: 'heavy-pique',
+    bottomBaseColor: '#c4b79b',
+    buildBottomLayers: () => buildDefaultBottomLayers('straight-pants', '#c4b79b', '#8d8065'),
     showFullKit: false,
     buildLayers: () => [
       {
@@ -944,6 +1166,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'mandarin',
     fabric: 'satin-sub',
     baseColor: '#0e4a3d',
+    bottomGarment: 'none',
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1062,6 +1285,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'crew',
     fabric: 'satin-sub',
     baseColor: '#8b1538',
+    bottomGarment: 'none',
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1152,6 +1376,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'crew',
     fabric: 'satin-sub',
     baseColor: '#3a86d8',
+    bottomGarment: 'none',
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1291,6 +1516,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'mandarin',
     fabric: 'heavy-pique',
     baseColor: '#1b4d3e',
+    bottomGarment: 'none',
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1395,6 +1621,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'mandarin',
     fabric: 'athletic-mesh',
     baseColor: '#1158b5',
+    bottomGarment: 'slim-jeans',
+    bottomFabric: 'cotton-jersey',
+    bottomBaseColor: '#0d56b8',
+    buildBottomLayers: () => buildDefaultBottomLayers('slim-jeans', '#0d56b8', '#f2f5f9', '#0a418c'),
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1513,6 +1743,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'high-collar',
     fabric: 'athletic-mesh',
     baseColor: '#1d3b66',
+    bottomGarment: 'joggers',
+    bottomFabric: 'athletic-mesh',
+    bottomBaseColor: '#1b3564',
+    buildBottomLayers: () => buildDefaultBottomLayers('joggers', '#1b3564', '#f5f7fa', '#f5f7fa'),
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1619,6 +1853,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'high-collar',
     fabric: 'heavy-pique',
     baseColor: '#14161b',
+    bottomGarment: 'none',
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1813,6 +2048,10 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     collar: 'high-collar',
     fabric: 'heavy-pique',
     baseColor: '#56645a',
+    bottomGarment: 'cargo-pants',
+    bottomFabric: 'heavy-pique',
+    bottomBaseColor: '#2b3438',
+    buildBottomLayers: () => buildDefaultBottomLayers('cargo-pants', '#2b3438', '#69767a'),
     showFullKit: false,
     buildLayers: () => [
       {
@@ -1902,5 +2141,97 @@ export const STUDIO_PRESETS: StudioPreset[] = [
         fill: createDefaultFill('#37413c'),
       },
     ],
+  },
+  {
+    id: 'streetwear-cargo-kit',
+    name: 'Streetwear Cargo Kit',
+    description: 'Boxy charcoal tee paired with olive utility cargo pants & side pockets',
+    garment: 'crew-tshirt',
+    collar: 'crew',
+    fabric: 'cotton-jersey',
+    baseColor: '#1f2126',
+    bottomGarment: 'cargo-pants',
+    bottomFabric: 'heavy-pique',
+    bottomBaseColor: '#4b5342',
+    buildLayers: () => [
+      {
+        id: createId('fill'),
+        name: 'Heavy Charcoal Base',
+        type: 'fill',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        targetPanel: 'all',
+        fill: createDefaultFill('#1f2126'),
+      },
+      {
+        id: createId('shape'),
+        name: 'Chest Utility Stripe',
+        type: 'shape',
+        visible: true,
+        locked: false,
+        opacity: 0.9,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
+        mask: null,
+        shape: 'rect',
+        fill: createDefaultFill('#d8a35d'),
+        stroke: createDefaultStroke(false),
+        cornerRadius: 0,
+        sides: 4,
+        innerRadiusRatio: 0.5,
+        chevronDepth: 0.3,
+        transform: { x: fCx, y: UV_RECTS.front.y + 340, width: 220, height: 18, rotation: 0 },
+      },
+    ],
+    buildBottomLayers: () => buildDefaultBottomLayers('cargo-pants', '#4b5342', '#c7b287', '#3a4133'),
+  },
+  {
+    id: 'wide-tailored-set',
+    name: 'Wide Tailored Set',
+    description: 'Crisp ivory polo paired with pleated wide-leg charcoal trousers',
+    garment: 'polo-shirt',
+    collar: 'polo',
+    fabric: 'heavy-pique',
+    baseColor: '#ede8dc',
+    bottomGarment: 'wide-trousers',
+    bottomFabric: 'heavy-pique',
+    bottomBaseColor: '#2f3138',
+    buildLayers: () => [
+      {
+        id: createId('fill'),
+        name: 'Ivory Pique Base',
+        type: 'fill',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        targetPanel: 'all',
+        fill: createDefaultFill('#ede8dc'),
+      },
+      {
+        id: createId('fill'),
+        name: 'Charcoal Collar Trim',
+        type: 'fill',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'normal',
+        clipToBelow: false,
+        finish: { ...SURFACE_FINISH_PRESETS.fabric },
+        mask: null,
+        targetPanel: 'collar',
+        fill: createDefaultFill('#2f3138'),
+      },
+    ],
+    buildBottomLayers: () => buildDefaultBottomLayers('wide-trousers', '#2f3138', '#9ea3ad', '#23252b'),
   },
 ];

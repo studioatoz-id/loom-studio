@@ -26,10 +26,10 @@ import { MOTION_PRESETS, applyProceduralPose, retargetAnimationClip } from '../t
 import type { PoseId } from '../three/motionLibrary';
 import { getHeatmapCanvas } from '../editor/compositor';
 import { CANVAS_SIZE } from '../types/studio';
-import type { ChannelView, MannequinMode, MotionPoseId, SceneSettings } from '../types/studio';
+import type { BottomGarmentType, ChannelView, GarmentSlot, MannequinMode, MotionPoseId, SceneSettings } from '../types/studio';
 import type { CompositeTargets } from '../editor/compositor';
 
-export type CameraPresetId = 'hero' | 'front' | 'torso' | 'back' | 'left' | 'right' | 'collar';
+export type CameraPresetId = 'hero' | 'front' | 'torso' | 'pants' | 'back' | 'left' | 'right' | 'collar';
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPresetId) => void;
@@ -43,11 +43,14 @@ interface Viewport3DProps {
   scene: SceneSettings;
   textureTargets: CompositeTargets;
   textureVersion: number;
+  bottomTextureTargets: CompositeTargets;
+  bottomTextureVersion: number;
   onUpdateScene: (patch: Partial<SceneSettings>) => void;
   onPaint3DStroke: (
     uv0: { u: number; v: number },
     uv1: { u: number; v: number },
-    phase: 'start' | 'move' | 'end'
+    phase: 'start' | 'move' | 'end',
+    slot: GarmentSlot
   ) => void;
   onTriggerMotionUpload: () => void;
   onNotify: (msg: string) => void;
@@ -76,6 +79,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     scene,
     textureTargets,
     textureVersion,
+    bottomTextureTargets,
+    bottomTextureVersion,
     onUpdateScene,
     onPaint3DStroke,
     onTriggerMotionUpload,
@@ -90,6 +95,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const [webglError, setWebglError] = useState<string | null>(null);
   const pausedRef = useRef(paused);
   const texturesDirtyRef = useRef(false);
+  const bottomTexturesDirtyRef = useRef(false);
+  const lastBottomRef = useRef<Exclude<BottomGarmentType, 'none'>>(
+    scene.bottomGarment !== 'none' ? scene.bottomGarment : 'straight-pants'
+  );
+  if (scene.bottomGarment !== 'none') lastBottomRef.current = scene.bottomGarment;
   const rafIdRef = useRef(0);
   const animateFnRef = useRef<(() => void) | null>(null);
   const updateSizeFnRef = useRef<(() => void) | null>(null);
@@ -101,12 +111,18 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     material: THREE.MeshPhysicalMaterial;
+    bottomMaterial: THREE.MeshPhysicalMaterial;
     channelMaterial: THREE.MeshBasicMaterial;
+    bottomChannelMaterial: THREE.MeshBasicMaterial;
     weightsMaterial: THREE.MeshStandardMaterial;
     colorTex: THREE.CanvasTexture;
     roughTex: THREE.CanvasTexture;
     metalTex: THREE.CanvasTexture;
     bumpTex: THREE.CanvasTexture;
+    bottomColorTex: THREE.CanvasTexture;
+    bottomRoughTex: THREE.CanvasTexture;
+    bottomMetalTex: THREE.CanvasTexture;
+    bottomBumpTex: THREE.CanvasTexture;
     heatmapTex: THREE.CanvasTexture;
     garment: BuiltRiggedGarment | null;
     mixer: THREE.AnimationMixer | null;
@@ -125,6 +141,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     prevPose: MotionPoseId;
     lastFrameMs: number;
     isPainting: boolean;
+    lastSlot: GarmentSlot;
     lastUV: { u: number; v: number } | null;
     raycaster: THREE.Raycaster;
     onPaintCb: Viewport3DProps['onPaint3DStroke'];
@@ -137,7 +154,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
   }, [scene, onPaint3DStroke]);
 
-  // Properly framed cameras for BOTH full 1.78m mannequin AND close-up torso/collar views!
+  // Properly framed cameras for BOTH full 1.78m mannequin AND close-up torso/pants/collar views!
   const applyCameraPreset = (preset: CameraPresetId, instant = false) => {
     const ctx = threeRef.current;
     if (!ctx) return;
@@ -151,6 +168,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         ? { pos: [0, 1.16, 1.85], look: [0, 1.15, 0] }
         : { pos: [0, 1.02, 4.18], look: [0, 0.88, 0] },
       torso: { pos: [0.22, 1.2, 1.62], look: [0, 1.14, 0] },
+      pants: { pos: [0.68, 0.64, 1.92], look: [0, 0.56, 0] },
       back: isGhost
         ? { pos: [0, 1.16, -1.85], look: [0, 1.15, 0] }
         : { pos: [0, 1.02, -4.18], look: [0, 0.88, 0] },
@@ -271,6 +289,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     },
     resetCloth: () => {
       threeRef.current?.garment?.clothController.reset();
+      threeRef.current?.garment?.bottomPart?.clothController.reset();
     },
   }));
 
@@ -388,7 +407,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
     threeScene.add(floorGroup);
 
-    // Live CanvasTextures
+    // Live CanvasTextures (Top)
     const colorTex = new THREE.CanvasTexture(textureTargets.color);
     colorTex.colorSpace = THREE.SRGBColorSpace;
     colorTex.anisotropy = 8;
@@ -399,6 +418,18 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     metalTex.anisotropy = 4;
     const bumpTex = new THREE.CanvasTexture(textureTargets.bump);
     bumpTex.anisotropy = 4;
+
+    // Live CanvasTextures (Bottom / Pants)
+    const bottomColorTex = new THREE.CanvasTexture(bottomTextureTargets.color);
+    bottomColorTex.colorSpace = THREE.SRGBColorSpace;
+    bottomColorTex.anisotropy = 8;
+
+    const bottomRoughTex = new THREE.CanvasTexture(bottomTextureTargets.roughness);
+    bottomRoughTex.anisotropy = 4;
+    const bottomMetalTex = new THREE.CanvasTexture(bottomTextureTargets.metallic);
+    bottomMetalTex.anisotropy = 4;
+    const bottomBumpTex = new THREE.CanvasTexture(bottomTextureTargets.bump);
+    bottomBumpTex.anisotropy = 4;
 
     const heatmapTex = new THREE.CanvasTexture(getHeatmapCanvas(512));
     heatmapTex.colorSpace = THREE.SRGBColorSpace;
@@ -421,7 +452,25 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       side: THREE.DoubleSide,
     });
 
+    const bottomFabricSet = getFabricPBRSet(scene.bottomFabric);
+    const bottomMaterial = new THREE.MeshPhysicalMaterial({
+      map: bottomColorTex,
+      normalMap: bottomFabricSet.normalMap,
+      normalScale: new THREE.Vector2(scene.fabricStrength * 0.34, scene.fabricStrength * 0.34),
+      roughnessMap: bottomRoughTex,
+      roughness: 1.0,
+      metalnessMap: bottomMetalTex,
+      metalness: 1.0,
+      bumpMap: bottomBumpTex,
+      bumpScale: 0.0038,
+      sheen: bottomFabricSet.sheen * 0.35,
+      sheenRoughness: bottomFabricSet.sheenRoughness,
+      sheenColor: new THREE.Color(scene.bottomBaseColor).lerp(new THREE.Color('#808080'), 0.25),
+      side: THREE.DoubleSide,
+    });
+
     const channelMaterial = new THREE.MeshBasicMaterial({ map: colorTex, side: THREE.DoubleSide });
+    const bottomChannelMaterial = new THREE.MeshBasicMaterial({ map: bottomColorTex, side: THREE.DoubleSide });
     const weightsMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.72,
@@ -435,12 +484,18 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       camera,
       controls,
       material,
+      bottomMaterial,
       channelMaterial,
+      bottomChannelMaterial,
       weightsMaterial,
       colorTex,
       roughTex,
       metalTex,
       bumpTex,
+      bottomColorTex,
+      bottomRoughTex,
+      bottomMetalTex,
+      bottomBumpTex,
       heatmapTex,
       garment: null as BuiltRiggedGarment | null,
       mixer: null as THREE.AnimationMixer | null,
@@ -459,6 +514,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       prevPose: scene.pose,
       lastFrameMs: performance.now(),
       isPainting: false,
+      lastSlot: 'top' as GarmentSlot,
       lastUV: null as { u: number; v: number } | null,
       raycaster: new THREE.Raycaster(),
       onPaintCb: onPaint3DStroke,
@@ -481,7 +537,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
 
-    // Direct 3D Raycast Brush Painting (hits live NeDO-simulated cloth twins when enabled!)
+    // Direct 3D Raycast Brush Painting (hits live NeDO/Pants cloth twins when enabled!)
     const getHit = (e: PointerEvent) => {
       if (!state.garment) return null;
       const rect = canvas.getBoundingClientRect();
@@ -497,6 +553,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       for (const cm of state.garment.clothController.getClothRaycastOverrides()) {
         if (cm.visible) targets.push(cm);
       }
+      if (state.garment.bottomPart) {
+        for (const m of state.garment.bottomPart.paintableMeshes) {
+          if (m.visible) targets.push(m);
+        }
+        for (const cm of state.garment.bottomPart.clothController.getClothRaycastOverrides()) {
+          if (cm.visible) targets.push(cm);
+        }
+      }
       const hits = state.raycaster.intersectObjects(targets, false);
       return hits.length > 0 ? hits[0] : null;
     };
@@ -507,9 +571,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (hit && hit.uv) {
         controls.enabled = false;
         state.isPainting = true;
+        const slot: GarmentSlot = hit.object.userData.slot === 'bottom' ? 'bottom' : 'top';
+        state.lastSlot = slot;
         const uv = { u: hit.uv.x, v: hit.uv.y };
         state.lastUV = uv;
-        state.onPaintCb(uv, uv, 'start');
+        state.onPaintCb(uv, uv, 'start', slot);
         canvas.setPointerCapture(e.pointerId);
       }
     };
@@ -520,7 +586,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         const uv = { u: hit.uv.x, v: hit.uv.y };
         const prev = state.lastUV || uv;
         if (Math.hypot(uv.u - prev.u, uv.v - prev.v) < 0.14) {
-          state.onPaintCb(prev, uv, 'move');
+          state.onPaintCb(prev, uv, 'move', state.lastSlot);
         }
         state.lastUV = uv;
         return;
@@ -533,7 +599,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (state.isPainting) {
         state.isPainting = false;
         const last = state.lastUV || { u: 0.5, v: 0.5 };
-        state.onPaintCb(last, last, 'end');
+        state.onPaintCb(last, last, 'end', state.lastSlot);
         state.lastUV = null;
         controls.enabled = true;
         try {
@@ -571,8 +637,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         if (state.prevPose !== s.pose) {
           state.prevPose = s.pose;
           state.garment.clothController.reset();
+          state.garment.bottomPart?.clothController.reset();
         }
         state.garment.clothController.update(dt, s.clothSim);
+        state.garment.bottomPart?.clothController.update(dt, s.clothSim);
 
         if (s.turntable && !state.animTargetPos) {
           state.garment.root.rotation.y += dt * 0.48;
@@ -607,12 +675,18 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       controls.dispose();
       state.garment?.dispose();
       material.dispose();
+      bottomMaterial.dispose();
       channelMaterial.dispose();
+      bottomChannelMaterial.dispose();
       weightsMaterial.dispose();
       colorTex.dispose();
       roughTex.dispose();
       metalTex.dispose();
       bumpTex.dispose();
+      bottomColorTex.dispose();
+      bottomRoughTex.dispose();
+      bottomMetalTex.dispose();
+      bottomBumpTex.dispose();
       heatmapTex.dispose();
       envRT.dispose();
       pmrem.dispose();
@@ -635,9 +709,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     built.root.rotation.y = prevRotY;
     built.setMannequinMode(scene.mannequinMode);
     built.setMannequinModel(scene.mannequinModel);
-    built.setFullKit(scene.mannequinMode !== 'ghost' && scene.showFullKit, scene.shortsColor, scene.socksColor);
+    built.setBottomGarment(scene.bottomGarment, ctx.bottomMaterial);
     applyProceduralPose(built.bones, (scene.pose === 'custom' ? 'hero' : scene.pose) as PoseId, ctx.poseTime);
     built.clothController.reset();
+    built.bottomPart?.clothController.reset();
     ctx.garment = built;
     ctx.prevPose = scene.pose;
     ctx.threeScene.add(built.root);
@@ -648,6 +723,25 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
   }, [scene.garment, scene.collar]);
 
+  // Rebuild lower-body garment when pants style changes
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx?.garment) return;
+    const current = ctx.garment.bottomPart?.bottomType ?? 'none';
+    if (current === scene.bottomGarment) return;
+    ctx.garment.setBottomGarment(scene.bottomGarment, ctx.bottomMaterial);
+    if (ctx.garment.bottomPart) {
+      const bMat =
+        scene.channelView === 'material'
+          ? ctx.bottomMaterial
+          : scene.channelView === 'weights'
+          ? ctx.weightsMaterial
+          : ctx.bottomChannelMaterial;
+      for (const m of ctx.garment.bottomPart.paintableMeshes) m.material = bMat;
+      ctx.garment.bottomPart.clothController.setMaterial(bMat);
+    }
+  }, [scene.bottomGarment, scene.channelView]);
+
   // Sync mannequin model (Mint.gg CC0 vs procedural minimal rig)
   useEffect(() => {
     const ctx = threeRef.current;
@@ -655,13 +749,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.garment.setMannequinModel(scene.mannequinModel);
   }, [scene.mannequinModel]);
 
-  // Sync mannequin mode & full kit shorts/socks
+  // Sync mannequin visibility mode
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx?.garment) return;
     ctx.garment.setMannequinMode(scene.mannequinMode);
-    ctx.garment.setFullKit(scene.mannequinMode !== 'ghost' && scene.showFullKit, scene.shortsColor, scene.socksColor);
-  }, [scene.mannequinMode, scene.showFullKit, scene.shortsColor, scene.socksColor]);
+  }, [scene.mannequinMode]);
 
   // Sync floor grid & crimson stage reflective floor
   useEffect(() => {
@@ -683,6 +776,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.material.sheenColor.set(scene.baseColor).lerp(new THREE.Color('#7a7a82'), 0.22);
   }, [scene.baseColor]);
 
+  // Update bottom sheen tint when bottomBaseColor changes
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    ctx.bottomMaterial.sheenColor.set(scene.bottomBaseColor).lerp(new THREE.Color('#7a7a82'), 0.22);
+  }, [scene.bottomBaseColor]);
+
   // Activate real `nedo-web-sim` WebGPU solver when user selects it or device supports WebGPU
   useEffect(() => {
     const ctx = threeRef.current;
@@ -697,12 +797,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const win = window as Window & {
       __LOOM_DIAG__?: {
         measure: () => unknown;
+        measureBottom: () => unknown;
         isPaused: () => boolean;
         setPose: (pose: MotionPoseId, playing?: boolean) => void;
         setCamera: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => void;
         stepFrames: (count: number) => void;
         setChannel: (ch: ChannelView) => void;
         setGarment: (g: SceneSettings['garment']) => void;
+        setBottomGarment: (b: BottomGarmentType) => void;
+        setActiveSlot: (slot: GarmentSlot) => void;
         setMannequinModel: (m: SceneSettings['mannequinModel']) => void;
       };
     };
@@ -713,7 +816,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         return {
           pose: ctx.sceneSettings.pose,
           mannequinLoaded: ctx.garment.mintMannequinMesh !== null,
+          hasSocks: Boolean(ctx.garment.root.getObjectByName('kit_socks')),
+          bottomGarment: ctx.garment.bottomPart?.bottomType ?? 'none',
           ...ctx.garment.clothController.measureDiagnostics(),
+        };
+      },
+      measureBottom: () => {
+        const ctx = threeRef.current;
+        if (!ctx?.garment?.bottomPart) return null;
+        return {
+          pose: ctx.sceneSettings.pose,
+          mannequinLoaded: ctx.garment.mintMannequinMesh !== null,
+          hasSocks: Boolean(ctx.garment.root.getObjectByName('kit_socks')),
+          ...ctx.garment.bottomPart.clothController.measureDiagnostics(),
         };
       },
       isPaused: () => pausedRef.current,
@@ -738,11 +853,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           if (s.motionPlaying) ctx.poseTime += 1 / 60;
           applyProceduralPose(ctx.garment.bones, (s.pose === 'custom' ? 'hero' : s.pose) as PoseId, ctx.poseTime);
           ctx.garment.clothController.update(1 / 60, s.clothSim);
+          ctx.garment.bottomPart?.clothController.update(1 / 60, s.clothSim);
         }
         ctx.renderer.render(ctx.threeScene, ctx.camera);
       },
       setChannel: (ch: ChannelView) => onUpdateScene({ channelView: ch }),
       setGarment: (g) => onUpdateScene({ garment: g }),
+      setBottomGarment: (b) => onUpdateScene({ bottomGarment: b }),
+      setActiveSlot: (slot) => onUpdateScene({ activeSlot: slot }),
       setMannequinModel: (m) => onUpdateScene({ mannequinModel: m }),
     };
     return () => {
@@ -750,7 +868,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
   }, [onUpdateScene]);
 
-  // Update fabric weave strength & sheen
+  // Update fabric weave strength & sheen (top)
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx) return;
@@ -762,6 +880,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.material.sheenRoughness = set.sheenRoughness;
     ctx.material.needsUpdate = true;
   }, [scene.fabric, scene.fabricStrength]);
+
+  // Update fabric weave strength & sheen (bottom)
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const set = getFabricPBRSet(scene.bottomFabric);
+    ctx.bottomMaterial.normalMap = set.normalMap;
+    const s = scene.fabricStrength * 0.34;
+    ctx.bottomMaterial.normalScale.set(s, s);
+    ctx.bottomMaterial.sheen = set.sheen * 0.35;
+    ctx.bottomMaterial.sheenRoughness = set.sheenRoughness;
+    ctx.bottomMaterial.needsUpdate = true;
+  }, [scene.bottomFabric, scene.fabricStrength]);
 
   // Update lighting rigs
   useEffect(() => {
@@ -791,7 +922,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
   }, [scene.lighting]);
 
-  // Switch Substance-style PBR & Stretch Heatmap Channel View
+  // Switch Substance-style PBR & Stretch Heatmap Channel View (top + bottom)
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx?.garment) return;
@@ -801,19 +932,44 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         : scene.channelView === 'weights'
         ? ctx.weightsMaterial
         : ctx.channelMaterial;
-    if (scene.channelView === 'color') ctx.channelMaterial.map = ctx.colorTex;
-    else if (scene.channelView === 'roughness') ctx.channelMaterial.map = ctx.roughTex;
-    else if (scene.channelView === 'metallic') ctx.channelMaterial.map = ctx.metalTex;
-    else if (scene.channelView === 'bump') ctx.channelMaterial.map = ctx.bumpTex;
-    else if (scene.channelView === 'heatmap') ctx.channelMaterial.map = ctx.heatmapTex;
+    const bMat =
+      scene.channelView === 'material'
+        ? ctx.bottomMaterial
+        : scene.channelView === 'weights'
+        ? ctx.weightsMaterial
+        : ctx.bottomChannelMaterial;
+
+    if (scene.channelView === 'color') {
+      ctx.channelMaterial.map = ctx.colorTex;
+      ctx.bottomChannelMaterial.map = ctx.bottomColorTex;
+    } else if (scene.channelView === 'roughness') {
+      ctx.channelMaterial.map = ctx.roughTex;
+      ctx.bottomChannelMaterial.map = ctx.bottomRoughTex;
+    } else if (scene.channelView === 'metallic') {
+      ctx.channelMaterial.map = ctx.metalTex;
+      ctx.bottomChannelMaterial.map = ctx.bottomMetalTex;
+    } else if (scene.channelView === 'bump') {
+      ctx.channelMaterial.map = ctx.bumpTex;
+      ctx.bottomChannelMaterial.map = ctx.bottomBumpTex;
+    } else if (scene.channelView === 'heatmap') {
+      ctx.channelMaterial.map = ctx.heatmapTex;
+      ctx.bottomChannelMaterial.map = ctx.heatmapTex;
+    }
     ctx.channelMaterial.needsUpdate = true;
+    ctx.bottomChannelMaterial.needsUpdate = true;
     for (const m of ctx.garment.paintableMeshes) {
       m.material = mat;
     }
     ctx.garment.clothController.setMaterial(mat);
-  }, [scene.channelView, scene.garment, scene.collar]);
+    if (ctx.garment.bottomPart) {
+      for (const m of ctx.garment.bottomPart.paintableMeshes) {
+        m.material = bMat;
+      }
+      ctx.garment.bottomPart.clothController.setMaterial(bMat);
+    }
+  }, [scene.channelView, scene.garment, scene.collar, scene.bottomGarment]);
 
-  // Pause/resume rAF loop & flush deferred GPU textures on resume
+  // Pause/resume rAF loop & flush deferred GPU textures on resume (top + bottom)
   useEffect(() => {
     pausedRef.current = paused;
     const ctx = threeRef.current;
@@ -837,13 +993,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       ctx.metalTex.needsUpdate = true;
       ctx.bumpTex.needsUpdate = true;
     }
+    if (bottomTexturesDirtyRef.current) {
+      bottomTexturesDirtyRef.current = false;
+      ctx.bottomColorTex.image = bottomTextureTargets.color;
+      ctx.bottomRoughTex.image = bottomTextureTargets.roughness;
+      ctx.bottomMetalTex.image = bottomTextureTargets.metallic;
+      ctx.bottomBumpTex.image = bottomTextureTargets.bump;
+      ctx.bottomColorTex.needsUpdate = true;
+      ctx.bottomRoughTex.needsUpdate = true;
+      ctx.bottomMetalTex.needsUpdate = true;
+      ctx.bottomBumpTex.needsUpdate = true;
+    }
     ctx.lastFrameMs = performance.now();
     if (!rafIdRef.current && animateFnRef.current) {
       animateFnRef.current();
     }
-  }, [paused, textureTargets]);
+  }, [paused, textureTargets, bottomTextureTargets]);
 
-  // Upload composited CanvasTextures to GPU (deferred while paused on mobile 2D)
+  // Upload composited top CanvasTextures to GPU (deferred while paused on mobile 2D)
   useEffect(() => {
     if (paused) {
       texturesDirtyRef.current = true;
@@ -861,6 +1028,25 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.metalTex.needsUpdate = true;
     ctx.bumpTex.needsUpdate = true;
   }, [textureTargets, textureVersion, paused]);
+
+  // Upload composited bottom CanvasTextures to GPU (deferred while paused on mobile 2D)
+  useEffect(() => {
+    if (paused) {
+      bottomTexturesDirtyRef.current = true;
+      return;
+    }
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    bottomTexturesDirtyRef.current = false;
+    ctx.bottomColorTex.image = bottomTextureTargets.color;
+    ctx.bottomRoughTex.image = bottomTextureTargets.roughness;
+    ctx.bottomMetalTex.image = bottomTextureTargets.metallic;
+    ctx.bottomBumpTex.image = bottomTextureTargets.bump;
+    ctx.bottomColorTex.needsUpdate = true;
+    ctx.bottomRoughTex.needsUpdate = true;
+    ctx.bottomMetalTex.needsUpdate = true;
+    ctx.bottomBumpTex.needsUpdate = true;
+  }, [bottomTextureTargets, bottomTextureVersion, paused]);
 
   const channelOptions: Array<{ id: ChannelView; label: string }> = [
     { id: 'material', label: 'PBR' },
@@ -882,6 +1068,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     collar: 'Collar Rib',
     shoulders: 'Shoulder Seam',
     hem: 'Bottom Hem',
+    leftFrontLeg: 'Left Front Leg',
+    rightFrontLeg: 'Right Front Leg',
+    leftBackLeg: 'Left Back Leg',
+    rightBackLeg: 'Right Back Leg',
+    waistband: 'Waistband',
+    leftLegCuff: 'Left Leg Cuff',
+    rightLegCuff: 'Right Leg Cuff',
+    fly: 'Front Fly',
+    leftPocket: 'Left Cargo Pocket',
+    rightPocket: 'Right Cargo Pocket',
   };
 
   const cycleMannequin = () => {
@@ -1018,10 +1214,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </button>
         <button
           id="rail-btn-kit"
-          className={`hud-btn ${scene.showFullKit ? 'active' : ''}`}
+          className={`hud-btn ${scene.bottomGarment !== 'none' ? 'active' : ''}`}
           style={{ width: 26, height: 26, padding: 0 }}
-          onClick={() => onUpdateScene({ showFullKit: !scene.showFullKit })}
-          title="Toggle Full Soccer Kit (Shorts + Socks)"
+          onClick={() =>
+            onUpdateScene({
+              bottomGarment: scene.bottomGarment === 'none' ? lastBottomRef.current : 'none',
+              activeSlot: scene.bottomGarment === 'none' ? scene.activeSlot : 'top',
+            })
+          }
+          title="Toggle Lower Body (Pants / Shorts)"
         >
           <Shirt size={13} />
         </button>
@@ -1103,7 +1304,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       {/* Bottom HUD: Camera views + synced resolution readout */}
       <div className="viewport-hud-bottom">
         <div className="hud-pill hud-pill-scroll">
-          {(['hero', 'front', 'torso', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
+          {(['hero', 'front', 'torso', 'pants', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
             <button
               key={preset}
               id={`btn-cam-${preset}`}

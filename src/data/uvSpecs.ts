@@ -608,7 +608,9 @@ export function getGarmentUVSpec(garment: GarmentType, collar: CollarStyle): Gar
 
   return {
     garment,
+    slot: 'top',
     size: CANVAS_SIZE,
+    panelOrder: ['front', 'back', 'leftSleeve', 'rightSleeve', 'collar', 'cuffs'],
     panels: {
       front: frontPanel,
       back: backPanel,
@@ -622,10 +624,9 @@ export function getGarmentUVSpec(garment: GarmentType, collar: CollarStyle): Gar
 
 /** Finds which UV panel contains a canonical coordinate (x, y) for symmetry or smart hints. */
 export function findPanelAt(spec: GarmentUVSpec, x: number, y: number): PanelId | null {
-  const order: PanelId[] = ['front', 'back', 'leftSleeve', 'rightSleeve', 'collar', 'cuffs'];
-  for (const id of order) {
+  for (const id of spec.panelOrder) {
     const p = spec.panels[id];
-    if (p.outline.length === 0) continue;
+    if (!p || p.outline.length === 0) continue;
     if (x >= p.bounds.x && x <= p.bounds.x + p.bounds.w && y >= p.bounds.y && y <= p.bounds.y + p.bounds.h) {
       return id;
     }
@@ -638,5 +639,6 @@ export function mirrorXInPanel(spec: GarmentUVSpec, x: number, y: number): numbe
   const panelId = findPanelAt(spec, x, y);
   if (!panelId) return null;
   const panel = spec.panels[panelId];
+  if (!panel) return null;
   return panel.centerX * 2 - x;
 }
