@@ -39,6 +39,7 @@ const POSE_LABELS: Record<PoseId, string> = {
   kick: 'Soccer Kick',
   roundhouse: 'Roundhouse Kick',
   'hero-guard': 'Fighter Guard',
+  dance: 'Groove Dance',
   victory: 'Victory',
 };
 
@@ -79,6 +80,9 @@ function matchPoseFromClause(clause: string): { pose: PoseId; defaultDur: number
   if (/(catwalk|runway|fashion|model walk|strut)/.test(clause)) {
     return { pose: 'catwalk', defaultDur: 4.8 };
   }
+  if (/(dance|groove|party|samba|boogie)/.test(clause)) {
+    return { pose: 'dance', defaultDur: 3.0 };
+  }
   if (/(roundhouse|spinning kick|high kick|karate|martial|taekwondo)/.test(clause)) {
     return { pose: 'roundhouse', defaultDur: 2.6 };
   }
@@ -88,7 +92,7 @@ function matchPoseFromClause(clause: string): { pose: PoseId; defaultDur: number
   if (/(jump|leap|hop|land|landing|vault|parkour)/.test(clause)) {
     return { pose: 'jump-land', defaultDur: 2.4 };
   }
-  if (/(guard|fight|boxing|combat|ready stance|martial stance|defend)/.test(clause)) {
+  if (/(guard|fight|boxing|combat|ready stance|martial stance|defend|punch)/.test(clause)) {
     return { pose: 'hero-guard', defaultDur: 2.8 };
   }
   if (/(sprint|dash|full speed|bolt|charge)/.test(clause)) {

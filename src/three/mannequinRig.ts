@@ -1,10 +1,26 @@
 import * as THREE from 'three';
 import { GARMENT_METRICS } from '../data/uvSpecs';
-import type { CollarStyle, GarmentType } from '../types/studio';
+import type { BodyType, CollarStyle, GarmentType } from '../types/studio';
+
+export interface BodyRigSpec {
+  label: string;
+  clavX: number;
+  shoulderX: number;
+  shoulderY: number;
+  hipX: number;
+  upperArmLen: number;
+  foreArmLen: number;
+}
+
+export const BODY_RIG_SPECS: Record<BodyType, BodyRigSpec> = {
+  neutral: { label: 'Neutral', clavX: 0.055, shoulderX: 0.182, shoulderY: 1.410, hipX: 0.095, upperArmLen: 0.270, foreArmLen: 0.250 },
+  male: { label: 'Male', clavX: 0.058, shoulderX: 0.186, shoulderY: 1.416, hipX: 0.094, upperArmLen: 0.274, foreArmLen: 0.254 },
+  female: { label: 'Female', clavX: 0.048, shoulderX: 0.158, shoulderY: 1.384, hipX: 0.096, upperArmLen: 0.252, foreArmLen: 0.232 },
+};
 
 /**
  * Mixamo-compatible humanoid bone hierarchy ("mixamorig*" naming) so BOTH
- * built-in procedural motions AND user-imported Mixamo / MotionBricks FBX/GLB
+ * built-in mocap motions AND user-imported Mixamo / MotionBricks FBX/GLB
  * animation clips bind and play directly on the mannequin and apparel!
  */
 export interface MannequinBones {
@@ -43,11 +59,12 @@ export function garmentYShift(torsoHeight: number): number {
 export const ARM_REST_DROOP_RAD = (54 * Math.PI) / 180;
 export const LONG_ARM_REST_DROOP_RAD = (66 * Math.PI) / 180;
 
-export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
+export function createMannequinSkeleton(garment: GarmentType, bodyType: BodyType = 'neutral'): MannequinBones {
   const isLong = GARMENT_METRICS[garment].isLongSleeve;
   const droop = isLong ? LONG_ARM_REST_DROOP_RAD : ARM_REST_DROOP_RAD;
-  const upperLen = 0.27;
-  const foreLen = 0.25;
+  const spec = BODY_RIG_SPECS[bodyType];
+  const upperLen = spec.upperArmLen;
+  const foreLen = spec.foreArmLen;
 
   const mk = (name: string, x: number, y: number, z: number, parent?: THREE.Bone) => {
     const b = new THREE.Bone();
@@ -57,7 +74,7 @@ export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
     return b;
   };
 
-  // World-space Y reference: floor = 0, hips = 0.94, chest/spine2 = 1.33, shoulder = 1.41
+  // World-space Y reference: floor = 0, hips = 0.94, chest/spine2 = 1.33
   const hips = mk('mixamorigHips', 0, 0.94, 0);
   const spine = mk('mixamorigSpine', 0, 0.11, 0, hips); // 1.05
   const spine1 = mk('mixamorigSpine1', 0, 0.14, 0, spine); // 1.19
@@ -71,21 +88,24 @@ export function createMannequinSkeleton(garment: GarmentType): MannequinBones {
   const foreDx = Math.cos(droop + 0.08) * foreLen;
   const foreDy = -Math.sin(droop + 0.08) * foreLen;
 
-  const leftShoulder = mk('mixamorigLeftShoulder', 0.055, 0.078, -0.020, spine2); // world (0.055, 1.408, -0.020)
-  const leftArm = mk('mixamorigLeftArm', 0.127, 0.002, -0.026, leftShoulder); // world (0.182, 1.410, -0.046)
-  const leftForeArm = mk('mixamorigLeftForeArm', upperDx, upperDy, 0.006, leftArm); // world z = -0.040
-  const leftHand = mk('mixamorigLeftHand', foreDx, foreDy, 0.018, leftForeArm); // world z = -0.022
+  const shLocalY = spec.shoulderY - 1.332;
+  const armDx = spec.shoulderX - spec.clavX;
 
-  const rightShoulder = mk('mixamorigRightShoulder', -0.055, 0.078, -0.020, spine2); // world (-0.055, 1.408, -0.020)
-  const rightArm = mk('mixamorigRightArm', -0.127, 0.002, -0.026, rightShoulder); // world (-0.182, 1.410, -0.046)
-  const rightForeArm = mk('mixamorigRightForeArm', -upperDx, upperDy, 0.006, rightArm); // world z = -0.040
-  const rightHand = mk('mixamorigRightHand', -foreDx, foreDy, 0.018, rightForeArm); // world z = -0.022
+  const leftShoulder = mk('mixamorigLeftShoulder', spec.clavX, shLocalY, -0.020, spine2);
+  const leftArm = mk('mixamorigLeftArm', armDx, 0.002, -0.026, leftShoulder);
+  const leftForeArm = mk('mixamorigLeftForeArm', upperDx, upperDy, 0.006, leftArm);
+  const leftHand = mk('mixamorigLeftHand', foreDx, foreDy, 0.018, leftForeArm);
 
-  const leftUpLeg = mk('mixamorigLeftUpLeg', 0.095, -0.04, 0, hips); // 0.90
+  const rightShoulder = mk('mixamorigRightShoulder', -spec.clavX, shLocalY, -0.020, spine2);
+  const rightArm = mk('mixamorigRightArm', -armDx, 0.002, -0.026, rightShoulder);
+  const rightForeArm = mk('mixamorigRightForeArm', -upperDx, upperDy, 0.006, rightArm);
+  const rightHand = mk('mixamorigRightHand', -foreDx, foreDy, 0.018, rightForeArm);
+
+  const leftUpLeg = mk('mixamorigLeftUpLeg', spec.hipX, -0.04, 0, hips); // 0.90
   const leftLeg = mk('mixamorigLeftLeg', 0, -0.42, 0, leftUpLeg); // 0.48
   const leftFoot = mk('mixamorigLeftFoot', 0, -0.41, 0, leftLeg); // 0.07
 
-  const rightUpLeg = mk('mixamorigRightUpLeg', -0.095, -0.04, 0, hips); // 0.90
+  const rightUpLeg = mk('mixamorigRightUpLeg', -spec.hipX, -0.04, 0, hips); // 0.90
   const rightLeg = mk('mixamorigRightLeg', 0, -0.42, 0, rightUpLeg); // 0.48
   const rightFoot = mk('mixamorigRightFoot', 0, -0.41, 0, rightLeg); // 0.07
 
@@ -259,22 +279,47 @@ function buildLimbTube(
 }
 
 /** Builds a smooth sculpted matte white mannequin torso matching inside clearance of garment. */
-function buildMannequinTorso(): THREE.BufferGeometry {
+function buildMannequinTorso(bodyType: BodyType = 'neutral'): THREE.BufferGeometry {
   const segH = 30;
   const segA = 32;
   // y from 0.80 (lower pelvis) to 1.47 (neck base)
-  const profile: Array<[number, number, number, number]> = [
-    // [y, halfW, depthFront, depthBack]
-    [0.78, 0.132, 0.07, 0.068],
-    [0.86, 0.144, 0.074, 0.072],
-    [0.95, 0.15, 0.078, 0.076],
-    [1.04, 0.148, 0.082, 0.078],
-    [1.14, 0.154, 0.092, 0.082],
-    [1.26, 0.168, 0.096, 0.088],
-    [1.36, 0.164, 0.088, 0.082],
-    [1.43, 0.138, 0.07, 0.068],
-    [1.47, 0.07, 0.055, 0.055],
-  ];
+  const profile: Array<[number, number, number, number]> =
+    bodyType === 'female'
+      ? [
+          [0.78, 0.146, 0.072, 0.080],
+          [0.86, 0.162, 0.074, 0.086],
+          [0.95, 0.160, 0.072, 0.082],
+          [1.04, 0.128, 0.068, 0.070],
+          [1.14, 0.126, 0.074, 0.072],
+          [1.26, 0.142, 0.114, 0.080],
+          [1.36, 0.142, 0.084, 0.076],
+          [1.43, 0.124, 0.064, 0.062],
+          [1.47, 0.058, 0.048, 0.048],
+        ]
+      : bodyType === 'male'
+      ? [
+          [0.78, 0.134, 0.070, 0.070],
+          [0.86, 0.146, 0.074, 0.074],
+          [0.95, 0.150, 0.078, 0.076],
+          [1.04, 0.146, 0.082, 0.078],
+          [1.14, 0.156, 0.094, 0.084],
+          [1.26, 0.174, 0.102, 0.090],
+          [1.36, 0.172, 0.092, 0.084],
+          [1.43, 0.142, 0.072, 0.070],
+          [1.47, 0.070, 0.055, 0.055],
+        ]
+      : [
+          // [y, halfW, depthFront, depthBack]
+          [0.78, 0.132, 0.07, 0.068],
+          [0.86, 0.144, 0.074, 0.072],
+          [0.95, 0.15, 0.078, 0.076],
+          [1.04, 0.148, 0.082, 0.078],
+          [1.14, 0.154, 0.092, 0.082],
+          [1.26, 0.168, 0.096, 0.088],
+          [1.36, 0.164, 0.088, 0.082],
+          [1.43, 0.138, 0.07, 0.068],
+          [1.47, 0.07, 0.055, 0.055],
+        ];
 
   const sampleProfile = (y: number): [number, number, number] => {
     if (y <= profile[0][0]) return [profile[0][1], profile[0][2], profile[0][3]];
@@ -306,7 +351,6 @@ function buildMannequinTorso(): THREE.BufferGeometry {
       const a = (ia / segA) * Math.PI * 2;
       const sx = Math.cos(a);
       const sz = Math.sin(a);
-      // Superellipse organic chest/back flatness
       const x = Math.sign(sx) * Math.pow(Math.abs(sx), 0.86) * hw;
       const z = Math.sign(sz) * Math.pow(Math.abs(sz), 0.88) * (sz >= 0 ? df : db);
       positions.push(x, y, z);
@@ -405,13 +449,14 @@ function torsoWeight(y: number): Array<[number, number]> {
 export function buildMannequinMesh(
   bones: MannequinBones,
   garment: GarmentType,
-  material: THREE.MeshStandardMaterial
+  material: THREE.MeshStandardMaterial,
+  bodyType: BodyType = 'neutral'
 ): THREE.SkinnedMesh {
   const idx = (b: THREE.Bone) => bones.all.indexOf(b);
   const parts: THREE.BufferGeometry[] = [];
 
   // Torso (weighted across Hips -> Spine -> Spine1 -> Spine2 -> Neck)
-  parts.push(makeWeightedPart(buildMannequinTorso(), bones, (_x, y) => torsoWeight(y)));
+  parts.push(makeWeightedPart(buildMannequinTorso(bodyType), bones, (_x, y) => torsoWeight(y)));
 
   // Neck
   const neckGeo = buildLimbTube(

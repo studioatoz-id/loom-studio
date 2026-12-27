@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import type { MannequinBones } from './mannequinRig';
 import {
   GAIT_MIX_DURATION,
-  GAIT_RUN_DURATION,
-  GAIT_SPRINT_DURATION,
-  GAIT_WALK_DURATION,
   evaluateGaitPose,
 } from './gaitMotion';
+import {
+  evaluateMocapPose,
+  evaluateMocapWalkToJog,
+  isMocapLoaded,
+} from './mocapLibrary';
 
 export type PoseId =
   | 'a-pose'
@@ -21,9 +23,10 @@ export type PoseId =
   | 'kick'
   | 'roundhouse'
   | 'hero-guard'
+  | 'dance'
   | 'victory';
 
-export type MotionSourceTag = 'gait-motion' | 'motion-lab' | 'smooth-rig' | 'studio';
+export type MotionSourceTag = 'mocap' | 'gait-motion' | 'motion-lab' | 'smooth-rig' | 'studio';
 
 export interface MotionPreset {
   id: PoseId;
@@ -42,18 +45,19 @@ export interface PoseEvalModifiers {
 
 export const MOTION_PRESETS: MotionPreset[] = [
   { id: 'a-pose', label: 'No Animation (Static)', loop: false, defaultPlaying: false, duration: 1.0, source: 'studio' },
-  { id: 'walk', label: 'Gait Walk', loop: true, defaultPlaying: true, duration: GAIT_WALK_DURATION, source: 'gait-motion' },
-  { id: 'walk-to-jog', label: 'Walk ↔ Jog', loop: true, defaultPlaying: true, duration: GAIT_MIX_DURATION, source: 'gait-motion' },
-  { id: 'run', label: 'Gait Jog / Run', loop: true, defaultPlaying: true, duration: GAIT_RUN_DURATION, source: 'gait-motion' },
-  { id: 'sprint', label: 'Sprint', loop: true, defaultPlaying: true, duration: GAIT_SPRINT_DURATION, source: 'gait-motion' },
-  { id: 'catwalk', label: 'Runway Catwalk', loop: true, defaultPlaying: true, duration: 4.8, source: 'motion-lab' },
-  { id: 'jump-land', label: 'Jump & Land', loop: true, defaultPlaying: true, duration: 2.2, source: 'smooth-rig' },
+  { id: 'walk', label: 'Natural Walk', loop: true, defaultPlaying: true, duration: 0.97, source: 'mocap' },
+  { id: 'walk-to-jog', label: 'Walk ↔ Jog', loop: true, defaultPlaying: true, duration: GAIT_MIX_DURATION, source: 'mocap' },
+  { id: 'run', label: 'Natural Jog', loop: true, defaultPlaying: true, duration: 0.80, source: 'mocap' },
+  { id: 'sprint', label: 'Athletic Run', loop: true, defaultPlaying: true, duration: 0.61, source: 'mocap' },
+  { id: 'catwalk', label: 'Runway Catwalk', loop: true, defaultPlaying: true, duration: 4.8, source: 'mocap' },
+  { id: 'jump-land', label: 'Jump & Land', loop: true, defaultPlaying: true, duration: 2.33, source: 'mocap' },
+  { id: 'dance', label: 'Groove Dance', loop: true, defaultPlaying: true, duration: 1.0, source: 'mocap' },
   { id: 'kick', label: 'Soccer Kick', loop: true, defaultPlaying: true, duration: 1.96, source: 'motion-lab' },
   { id: 'roundhouse', label: 'Roundhouse Kick', loop: true, defaultPlaying: true, duration: 2.4, source: 'motion-lab' },
-  { id: 'hero-guard', label: 'Fighter Guard', loop: true, defaultPlaying: true, duration: 2.6, source: 'motion-lab' },
-  { id: 'hero', label: 'Hero Pose', loop: true, defaultPlaying: false, duration: 3.9, source: 'studio' },
-  { id: 'victory', label: 'Victory', loop: true, defaultPlaying: false, duration: 3.14, source: 'studio' },
-  { id: 'idle', label: 'Idle Breath', loop: true, defaultPlaying: true, duration: 3.0, source: 'studio' },
+  { id: 'hero-guard', label: 'Fighter Guard', loop: true, defaultPlaying: true, duration: 1.67, source: 'mocap' },
+  { id: 'hero', label: 'Hero Stance', loop: true, defaultPlaying: true, duration: 2.5, source: 'mocap' },
+  { id: 'victory', label: 'Victory / Cheer', loop: true, defaultPlaying: true, duration: 2.5, source: 'mocap' },
+  { id: 'idle', label: 'Idle Breath', loop: true, defaultPlaying: true, duration: 2.5, source: 'mocap' },
 ];
 
 type EulerMap = Partial<Record<keyof Omit<MannequinBones, 'all' | 'byName'>, [number, number, number]>>;
@@ -99,11 +103,10 @@ function getBindArmDroopRad(bones: MannequinBones): number {
 }
 
 /**
- * Evaluates natural human biomechanical motion at phase time `t` (seconds).
- * Integrates:
- *  - `na-bey/gait-motion` (MIT) PCHIP + 2-link sagittal knee IK for walk / walk-to-jog / run / sprint
- *  - `motion-lab` inspired movesets: catwalk, kick, roundhouse, hero-guard
- *  - `conceptual-smooth-rigging` inspired cushioned jump & landing (shared ankle/knee/hip/spine yield)
+ * Evaluates natural human motion at phase time `t` (seconds).
+ * Prefers real optical/authored Mixamo + CC0 Quaternius UAL mocap clips retargeted via
+ * exact world-space delta quaternions (`mocapLibrary.ts`), falling back cleanly to
+ * `gait-motion` IK / procedural poses before async JSON fetch completes.
  */
 export function applyProceduralPose(
   bones: MannequinBones,
@@ -122,7 +125,110 @@ export function applyProceduralPose(
     return;
   }
 
-  // Biomechanical gait-motion solver (walk, walk-to-jog transition, run, sprint)
+  // Real Mixamo & CC0 Quaternius UAL optical/authored mocap path
+  if (isMocapLoaded()) {
+    const mcOpts = { amplitudeScale: amp, leanOffset: leanOff, turnOffsetY: turnOff, minArmClearanceX: 0.32 };
+    if (pose === 'idle') {
+      evaluateMocapPose('idle', t, bones, { ...mcOpts, minArmClearanceX: 0.36 });
+      return;
+    }
+    if (pose === 'walk') {
+      evaluateMocapPose('walk', t, bones, { ...mcOpts, minArmClearanceX: 0.32 });
+      return;
+    }
+    if (pose === 'walk-to-jog') {
+      evaluateMocapWalkToJog(t, bones, { ...mcOpts, minArmClearanceX: 0.32 });
+      return;
+    }
+    if (pose === 'run') {
+      evaluateMocapPose('run', t * 0.88, bones, {
+        ...mcOpts,
+        amplitudeScale: amp * 0.88,
+        minArmClearanceX: 0.32,
+      });
+      return;
+    }
+    if (pose === 'sprint') {
+      evaluateMocapPose('run', t * 1.15, bones, {
+        ...mcOpts,
+        amplitudeScale: amp * 1.05,
+        leanOffset: leanOff + 0.04,
+        minArmClearanceX: 0.32,
+      });
+      return;
+    }
+    if (pose === 'catwalk') {
+      const dur = 4.8;
+      const p = (((t % dur) + dur) % dur) / dur;
+      let turnYaw = 0;
+      if (p >= 0.68 && p < 0.96) {
+        turnYaw = smooth01((p - 0.68) / 0.28) * Math.PI * 2;
+      }
+      evaluateMocapPose('walk', t * 0.88, bones, {
+        ...mcOpts,
+        turnOffsetY: turnOff + turnYaw,
+        minArmClearanceX: 0.32,
+      });
+      return;
+    }
+    if (pose === 'jump-land') {
+      evaluateMocapPose('jump_land', t, bones, {
+        ...mcOpts,
+        amplitudeScale: amp * 0.80,
+        grounding: 'clamp',
+        minArmClearanceX: 0.32,
+      });
+      return;
+    }
+    if (pose === 'hero') {
+      evaluateMocapPose('idle', t, bones, {
+        ...mcOpts,
+        turnOffsetY: turnOff - 0.16,
+        minArmClearanceX: 0.36,
+      });
+      return;
+    }
+    if (pose === 'hero-guard') {
+      evaluateMocapPose('guard', t, bones, { ...mcOpts, minArmClearanceX: 0.22 });
+      return;
+    }
+    if (pose === 'dance') {
+      evaluateMocapPose('dance', t, bones, { ...mcOpts, minArmClearanceX: 0.32 });
+      return;
+    }
+    if (pose === 'victory') {
+      evaluateMocapPose('victory', t, bones, { ...mcOpts, minArmClearanceX: 0.32 });
+      return;
+    }
+  }
+
+  // Fallback for `dance` before async mocap bank finishes loading
+  if (pose === 'dance') {
+    const b = sin(t * 6.0);
+    setRot(
+      bones,
+      {
+        hips: [0.02, b * 0.14 * amp, b * 0.06 * amp],
+        spine: [0.02, -b * 0.08 * amp, -b * 0.04 * amp],
+        spine2: [0.03, -b * 0.10 * amp, -b * 0.03 * amp],
+        leftArm: [-0.25 + b * 0.22, -0.1, -0.35],
+        leftForeArm: [-0.85, -0.15, 0.1],
+        rightArm: [-0.25 - b * 0.22, 0.1, 0.35],
+        rightForeArm: [-0.85, 0.15, -0.1],
+        leftUpLeg: [-0.12, 0, 0.05],
+        leftLeg: [0.22 + b * 0.06, 0, 0],
+        rightUpLeg: [-0.12, 0, -0.05],
+        rightLeg: [0.22 - b * 0.06, 0, 0],
+      },
+      Math.abs(b) * -0.025,
+      0,
+      b * 0.02,
+      turnOff
+    );
+    return;
+  }
+
+  // Procedural gait-motion fallback (walk, walk-to-jog transition, run, sprint)
   if (pose === 'walk' || pose === 'walk-to-jog' || pose === 'run' || pose === 'sprint') {
     const droop = getBindArmDroopRad(bones);
     const g = evaluateGaitPose(t, pose, droop, {
@@ -576,15 +682,174 @@ const GAIT_AND_BVH_ALIAS_MAP: Record<string, string> = {
 /**
  * Normalizes Mixamo, Blender, MotionBricks, AND `na-bey/gait-motion` BVH bone track names
  * to match our `mixamorig*` bones. Handles `.L`/`.R` suffixes before stripping punctuation.
+ * When `sourceRoot` is provided (FBX/GLB imports), retargets via world-space delta quaternions
+ * into our A-pose skeleton so arms and shoulders align naturally without T-pose offset drift.
  */
 export function retargetAnimationClip(
   clip: THREE.AnimationClip,
-  bones: MannequinBones
+  bones: MannequinBones,
+  sourceRoot?: THREE.Object3D | null
 ): THREE.AnimationClip {
   const canonicalMap: Record<string, string> = {};
   for (const name of Object.keys(bones.byName)) {
     const bare = name.replace(/^mixamorig:?/i, '').toLowerCase();
     canonicalMap[bare] = name;
+  }
+
+  const mapRawBone = (rawBone: string): string | null => {
+    const normalizedLR = rawBone
+      .replace(/^mixamorig:?/i, '')
+      .replace(/\.([lr])$/i, (_m, s: string) => s.toLowerCase())
+      .replace(/_([lr])$/i, (_m, s: string) => s.toLowerCase());
+    const stripped = normalizedLR.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const alias = GAIT_AND_BVH_ALIAS_MAP[stripped] ?? stripped;
+    return canonicalMap[alias] ?? null;
+  };
+
+  // World-space delta retargeting path when source hierarchy is available (Mixamo FBX/GLB)
+  if (sourceRoot) {
+    sourceRoot.updateMatrixWorld(true);
+    const srcNodesByMapped = new Map<string, THREE.Object3D>();
+    sourceRoot.traverse((obj) => {
+      if (!obj.name) return;
+      const mapped = mapRawBone(obj.name);
+      if (mapped && !srcNodesByMapped.has(mapped)) srcNodesByMapped.set(mapped, obj);
+    });
+
+    const rotTracksByMapped = new Map<string, THREE.KeyframeTrack>();
+    let posTrack: THREE.KeyframeTrack | null = null;
+    for (const tr of clip.tracks) {
+      const dot = tr.name.lastIndexOf('.');
+      if (dot < 0) continue;
+      const rawBone = tr.name.slice(0, dot).split('|').pop()!.split('/').pop()!;
+      const prop = tr.name.slice(dot + 1);
+      const mapped = mapRawBone(rawBone);
+      if (!mapped) continue;
+      if (prop === 'quaternion' && !rotTracksByMapped.has(mapped)) {
+        rotTracksByMapped.set(mapped, tr);
+      } else if (prop === 'position' && mapped === 'mixamorigHips' && !posTrack) {
+        posTrack = tr;
+      }
+    }
+
+    if (rotTracksByMapped.size >= 6) {
+      const droop = getBindArmDroopRad(bones);
+      const restLocalQ = new Map<THREE.Object3D, THREE.Quaternion>();
+      const restWorldQ = new Map<THREE.Object3D, THREE.Quaternion>();
+      const animWorldQ = new Map<THREE.Object3D, THREE.Quaternion>();
+      const tmpW = new THREE.Quaternion();
+      const tmpP = new THREE.Quaternion();
+      const tmpBindInv = new THREE.Quaternion();
+      const targetWorldQ = new Map<string, THREE.Quaternion>();
+      const zAxis = new THREE.Vector3(0, 0, 1);
+
+      sourceRoot.traverse((obj) => {
+        restLocalQ.set(obj, obj.quaternion.clone());
+        obj.getWorldQuaternion(tmpW);
+        restWorldQ.set(obj, tmpW.clone());
+      });
+
+      const fps = 30;
+      const sampleCount = Math.max(2, Math.min(360, Math.round(clip.duration * fps) + 1));
+      const times = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        times[i] = (i / Math.max(1, sampleCount - 1)) * clip.duration;
+      }
+
+      const boneNames = bones.all.map((b) => b.name);
+      const qValues = new Map<string, Float32Array>();
+      for (const bn of boneNames) qValues.set(bn, new Float32Array(sampleCount * 4));
+
+      const sampleQuatAt = (tr: THREE.KeyframeTrack, t: number, out: THREE.Quaternion) => {
+        const ts = tr.times;
+        const vs = tr.values;
+        if (ts.length === 0) { out.identity(); return; }
+        if (t <= ts[0]) { out.set(vs[0], vs[1], vs[2], vs[3]).normalize(); return; }
+        const last = ts.length - 1;
+        if (t >= ts[last]) { out.set(vs[last * 4], vs[last * 4 + 1], vs[last * 4 + 2], vs[last * 4 + 3]).normalize(); return; }
+        let lo = 0, hi = last;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (ts[mid] <= t) lo = mid; else hi = mid;
+        }
+        const u = (t - ts[lo]) / Math.max(1e-6, ts[hi] - ts[lo]);
+        tmpP.set(vs[lo * 4], vs[lo * 4 + 1], vs[lo * 4 + 2], vs[lo * 4 + 3]);
+        out.set(vs[hi * 4], vs[hi * 4 + 1], vs[hi * 4 + 2], vs[hi * 4 + 3]);
+        if (tmpP.dot(out) < 0) out.set(-out.x, -out.y, -out.z, -out.w);
+        out.copy(tmpP).slerp(out, u).normalize();
+      };
+
+      const computeAnimWorld = (obj: THREE.Object3D, t: number): THREE.Quaternion => {
+        const cached = animWorldQ.get(obj);
+        if (cached) return cached;
+        const mapped = obj.name ? mapRawBone(obj.name) : null;
+        const tr = mapped ? rotTracksByMapped.get(mapped) : undefined;
+        const localQ = tmpW.clone();
+        if (tr) sampleQuatAt(tr, t, localQ);
+        else localQ.copy(restLocalQ.get(obj) ?? localQ.identity());
+        const parentW = obj.parent ? computeAnimWorld(obj.parent, t) : null;
+        const out = parentW ? parentW.clone().multiply(localQ).normalize() : localQ.clone().normalize();
+        animWorldQ.set(obj, out);
+        return out;
+      };
+
+      for (let f = 0; f < sampleCount; f++) {
+        const t = times[f];
+        animWorldQ.clear();
+        targetWorldQ.clear();
+
+        for (const b of bones.all) {
+          const srcObj = srcNodesByMapped.get(b.name);
+          const deltaW = new THREE.Quaternion();
+          if (srcObj) {
+            const wAnim = computeAnimWorld(srcObj, t);
+            const wRest = restWorldQ.get(srcObj)!;
+            deltaW.copy(wAnim).multiply(tmpP.copy(wRest).invert()).normalize();
+          }
+          if (b === bones.leftArm) tmpBindInv.setFromAxisAngle(zAxis, droop);
+          else if (b === bones.leftForeArm || b === bones.leftHand) tmpBindInv.setFromAxisAngle(zAxis, droop + 0.08);
+          else if (b === bones.rightArm) tmpBindInv.setFromAxisAngle(zAxis, -droop);
+          else if (b === bones.rightForeArm || b === bones.rightHand) tmpBindInv.setFromAxisAngle(zAxis, -(droop + 0.08));
+          else tmpBindInv.identity();
+
+          const wt = deltaW.multiply(tmpBindInv).normalize();
+          targetWorldQ.set(b.name, wt);
+
+          const parentBone = b.parent instanceof THREE.Bone ? b.parent : null;
+          const localOut = parentBone && targetWorldQ.has(parentBone.name)
+            ? tmpP.copy(targetWorldQ.get(parentBone.name)!).invert().multiply(wt).normalize()
+            : wt.clone();
+          const buf = qValues.get(b.name)!;
+          if (f > 0) {
+            const prevDot =
+              buf[(f - 1) * 4] * localOut.x +
+              buf[(f - 1) * 4 + 1] * localOut.y +
+              buf[(f - 1) * 4 + 2] * localOut.z +
+              buf[(f - 1) * 4 + 3] * localOut.w;
+            if (prevDot < 0) localOut.set(-localOut.x, -localOut.y, -localOut.z, -localOut.w);
+          }
+          buf[f * 4] = localOut.x;
+          buf[f * 4 + 1] = localOut.y;
+          buf[f * 4 + 2] = localOut.z;
+          buf[f * 4 + 3] = localOut.w;
+        }
+      }
+
+      const retargetedTracks: THREE.KeyframeTrack[] = [];
+      for (const bn of boneNames) {
+        retargetedTracks.push(new THREE.QuaternionKeyframeTrack(`${bn}.quaternion`, times, qValues.get(bn)!));
+      }
+      if (posTrack) {
+        const clone = posTrack.clone();
+        clone.name = 'mixamorigHips.position';
+        let maxAbs = 0;
+        for (let i = 0; i < clone.values.length; i++) maxAbs = Math.max(maxAbs, Math.abs(clone.values[i]));
+        const sc = maxAbs > 10 ? 0.01 : 1.0;
+        for (let i = 0; i < clone.values.length; i++) clone.values[i] *= sc;
+        retargetedTracks.push(clone);
+      }
+      return new THREE.AnimationClip(clip.name || 'Imported Motion', clip.duration, retargetedTracks);
+    }
   }
 
   const tracks: THREE.KeyframeTrack[] = [];
@@ -595,14 +860,7 @@ export function retargetAnimationClip(
     if (dot < 0) continue;
     const rawBone = track.name.slice(0, dot).split('|').pop()!.split('/').pop()!;
     const prop = track.name.slice(dot + 1);
-    // Preserve Blender/BVH .L/.R suffix semantics before stripping punctuation
-    const normalizedLR = rawBone
-      .replace(/^mixamorig:?/i, '')
-      .replace(/\.([lr])$/i, (_m, s: string) => s.toLowerCase())
-      .replace(/_([lr])$/i, (_m, s: string) => s.toLowerCase());
-    const stripped = normalizedLR.replace(/[^a-z0-9]/gi, '').toLowerCase();
-    const alias = GAIT_AND_BVH_ALIAS_MAP[stripped] ?? stripped;
-    const mappedBone = canonicalMap[alias];
+    const mappedBone = mapRawBone(rawBone);
     if (!mappedBone) continue;
 
     if (prop === 'quaternion') {
@@ -618,7 +876,6 @@ export function retargetAnimationClip(
       usedTargetKeys.add(targetName);
       const clone = track.clone();
       clone.name = targetName;
-      // Normalize cm-scale Mixamo / BVH exports (hips y ~ 85..95) down to meter scale (~0.94)
       let maxAbs = 0;
       for (let i = 0; i < clone.values.length; i++) {
         maxAbs = Math.max(maxAbs, Math.abs(clone.values[i]));

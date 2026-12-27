@@ -6,7 +6,7 @@ import {
   torsoHalfWidthAt,
 } from '../data/uvSpecs';
 import { CANVAS_SIZE } from '../types/studio';
-import type { BottomGarmentType, CollarStyle, GarmentType, MannequinMode, MannequinModel } from '../types/studio';
+import type { BodyType, BottomGarmentType, CollarStyle, GarmentType, MannequinMode, MannequinModel } from '../types/studio';
 import {
   ARM_REST_DROOP_RAD,
   LONG_ARM_REST_DROOP_RAD,
@@ -1157,23 +1157,77 @@ export interface BuiltRiggedGarment {
   dispose: () => void;
 }
 
+/** Tailors generated top garment geometry to Neutral, Male, or Female Mint.gg body landmarks while preserving UVs and 0.000mm watertight armhole seams. */
+function applyBodyTailorToParts(
+  parts: Array<{ name: string; geo: THREE.BufferGeometry }>,
+  bodyType: BodyType
+): void {
+  if (bodyType === 'neutral') return;
+  const smooth01 = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const gauss = (v: number, c: number, s: number) => {
+    const d = (v - c) / s;
+    return Math.exp(-d * d);
+  };
+
+  for (const part of parts) {
+    const pos = part.geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      if (bodyType === 'female') {
+        const ax = Math.abs(x);
+        const sgn = x >= 0 ? 1 : -1;
+        const shT = smooth01(1.20, 1.44, y);
+        const torsoXMask = 1 - smooth01(0.18, 0.25, ax);
+        const waistG = gauss(y, 1.12, 0.10) * torsoXMask;
+        const hipG = gauss(y, 0.90, 0.12) * torsoXMask;
+        const xCap = Math.min(ax, 0.195);
+        const dxSh = -0.123 * xCap * shT; // -0.024m at |x|>=0.195 (rigidly translates sleeves inward)
+        x = sgn * (ax + dxSh) * (1 - 0.06 * waistG + 0.06 * hipG);
+        y -= 0.024 * smooth01(1.22, 1.44, y);
+        if (z > 0.02) z += 0.018 * gauss(y, 1.27, 0.085) * (1 - smooth01(0.15, 0.22, ax));
+        if (z < -0.02) z -= 0.014 * hipG;
+      } else if (bodyType === 'male') {
+        const ax = Math.abs(x);
+        const sgn = x >= 0 ? 1 : -1;
+        const shT = smooth01(1.16, 1.44, y);
+        const torsoXMask = 1 - smooth01(0.16, 0.22, ax);
+        const xCap = Math.min(ax, 0.195);
+        const dxSh = 0.022 * xCap * shT; // +0.0043m at |x|>=0.195
+        x = sgn * (ax + dxSh);
+        y += 0.004 * smooth01(1.22, 1.44, y);
+        if (z > 0.02) z += 0.007 * gauss(y, 1.29, 0.10) * torsoXMask;
+        if (z < -0.02) z -= 0.010 * smooth01(0.84, 1.44, y) * torsoXMask;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    pos.needsUpdate = true;
+    part.geo.computeVertexNormals();
+  }
+}
+
 /**
  * Builds the complete articulated Mixamo-rigged mannequin (supports natural Mint.gg CC0
- * GLB and procedural fallback) + watertight 2-manifold tailored garment with real armhole
- * openings + unified multi-bone weight painting + NeDO-Web-Sim / XPBD-NeDO cloth engine!
+ * Neutral/Male/Female GLBs and procedural fallback) + watertight 2-manifold tailored garment
+ * with real armhole openings + unified multi-bone weight painting + NeDO/XPBD cloth engine!
  * Footwear (socks/shoes/boots) is intentionally hidden until footwear assets are built.
  */
 export function buildRiggedGarment(
   garment: GarmentType,
   collar: CollarStyle,
   outerMaterial: THREE.MeshPhysicalMaterial,
-  baseColor: string
+  baseColor: string,
+  bodyType: BodyType = 'neutral'
 ): BuiltRiggedGarment {
   void baseColor;
   const root = new THREE.Group();
-  root.name = `rigged_${garment}`;
+  root.name = `rigged_${garment}_${bodyType}`;
 
-  const bones = createMannequinSkeleton(garment);
+  const bones = createMannequinSkeleton(garment, bodyType);
   root.add(bones.hips);
   const skeleton = new THREE.Skeleton(bones.all);
 
@@ -1188,7 +1242,7 @@ export function buildRiggedGarment(
   });
   attachSmoothDQSSkinning(mannequinMaterial, smoothDqsUniform);
   const skeletonOverlay = createSkeletonOverlay(root, bones);
-  const mannequinMesh = buildMannequinMesh(bones, garment, mannequinMaterial);
+  const mannequinMesh = buildMannequinMesh(bones, garment, mannequinMaterial, bodyType);
   mannequinMesh.bind(skeleton);
   root.add(mannequinMesh);
   geometries.push(mannequinMesh.geometry);
@@ -1223,6 +1277,7 @@ export function buildRiggedGarment(
     rawParts.push({ name: 'cape', geo: buildShoulderCape(garment) });
   }
 
+  applyBodyTailorToParts(rawParts, bodyType);
   paintUnifiedGarmentWeights(rawParts, bones, garment);
 
   let garmentVertexCount = 0;
@@ -1352,8 +1407,8 @@ export function buildRiggedGarment(
     },
   };
 
-  // Async-load natural CC0 1.0 Mint.gg mannequin, rig, fit bone capsules, and shrink-wrap cloth!
-  loadMintMannequinAsset()
+  // Async-load natural CC0 1.0 Mint.gg mannequin (Neutral, Male, or Female), rig, fit capsules, and shrink-wrap cloth!
+  loadMintMannequinAsset(bodyType)
     .then(({ geo, normalMap }) => {
       if (disposed) return;
       const savedPos = bones.hips.position.clone();
@@ -1363,7 +1418,7 @@ export function buildRiggedGarment(
       bones.hips.position.set(0, 0.94, 0);
       bones.hips.updateMatrixWorld(true);
 
-      const mintMesh = buildMintSkinnedMannequin(geo, normalMap, bones, garment, mannequinMaterial);
+      const mintMesh = buildMintSkinnedMannequin(geo, normalMap, bones, garment, mannequinMaterial, bodyType);
       mintMesh.bind(skeleton);
       root.add(mintMesh);
       built.mintMannequinMesh = mintMesh;

@@ -729,13 +729,18 @@ export class PantsClothController {
       let x = this.simPos[i3];
       let y = this.simPos[i3 + 1];
       let z = this.simPos[i3 + 2];
-      const hit = bodyField.queryClosestSurface(x, y, z, { excludeArms: true, excludeHead: true });
-      if (hit.hit && hit.dist < 0.09) {
+      const hit = bodyField.queryClosestSurface(x, y, z, { excludeArms: true, excludeHead: true, maxSearchCells: 3 });
+      if (hit.hit && hit.dist < 0.14) {
         if (y >= m.yCrotch + 0.03) {
-          // Gentle pelvis/waistband snug fit so tops drape cleanly outside
-          const tgt = y >= m.yWaist - 0.06 ? 0.004 : 0.0065;
-          x += (hit.x + hit.nx * tgt - x) * 0.65;
-          z += (hit.z + hit.nz * tgt - z) * 0.65;
+          // Snap outward when inside or too close; otherwise gently snug waistband/pelvis
+          const tgt = y >= m.yWaist - 0.06 ? 0.005 : 0.0075;
+          if (hit.signedDist < tgt) {
+            x = hit.x + hit.nx * tgt;
+            z = hit.z + hit.nz * tgt;
+          } else {
+            x += (hit.x + hit.nx * tgt - x) * 0.65;
+            z += (hit.z + hit.nz * tgt - z) * 0.65;
+          }
         } else if (hit.signedDist < 0.010) {
           // Outward-only push on legs preserves wide/straight/jogger silhouettes!
           x = hit.x + hit.nx * 0.010;
@@ -750,7 +755,7 @@ export class PantsClothController {
     this.tmpInvRoot.copy(this.root.matrixWorld).invert();
     updateBoneFittedCapsules(this.capsules, this.bones, this.tmpInvRoot, LEG_MARGIN, true);
     for (let i = 0; i < this.simCount; i++) {
-      if (this.invMass[i] > 0) this.projectVertexAgainstCapsules(this.simPos, i, LEG_MARGIN);
+      this.projectVertexAgainstCapsules(this.simPos, i, this.invMass[i] === 0 ? PELVIS_MARGIN * 0.65 : LEG_MARGIN);
     }
 
     this.basePos.set(this.simPos);

@@ -804,7 +804,7 @@ export function buildMannequinBodyField(
   const keyOf = (ix: number, iy: number, iz: number) => `${ix},${iy},${iz}`;
 
   for (let t = 0; t < triCount; t++) {
-    if (triMaxY[t] < 0.68 || triMinY[t] > 1.60) continue;
+    if (triMaxY[t] < 0.52 || triMinY[t] > 1.60) continue;
     const i0 = tris[t * 3];
     const i1 = tris[t * 3 + 1];
     const i2 = tris[t * 3 + 2];
@@ -1153,20 +1153,21 @@ export function buildBoneFittedColliders(
   const pLKnee = wp(bones.leftLeg);
   const pRKnee = wp(bones.rightLeg);
 
-  const shortsBoost = showFullKit ? 0.011 : 0.0;
+  const shortsBoost = showFullKit ? 0.006 : 0.0;
   const hasVerts = verts.length > 30;
 
   // 1. Pelvis, Lower Abdomen & Glutes (front edge anchored at zMax, back edge anchored at zMin!)
   const pel = hasVerts ? fitTorsoBandStats(verts, 0.85, 0.99, 0.20, isArmVert) : null;
   const pelFront = pel?.found ? pel.zMax : 0.134;
   const pelBack = pel?.found ? pel.zMin : -0.124;
-  const pelR = clamp((pelFront - pelBack) * 0.49, 0.095, 0.132);
-  const pelHalfX = pel?.found ? clamp(pel.halfW - pelR * 0.72, 0.045, 0.088) : 0.072;
+  const pelR = clamp((pelFront - pelBack) * 0.49, 0.095, 0.138);
+  const pelHalfX = pel?.found ? clamp(pel.halfW - pelR * 0.72, 0.045, 0.102) : 0.072;
   const pelZ = 0.5 * (pelFront + pelBack);
   addCapsule('pelvis_core', bones.hips, new THREE.Vector3(-pelHalfX, pHips.y - 0.015, pelZ), new THREE.Vector3(pelHalfX, pHips.y - 0.015, pelZ), pelR + shortsBoost, { isTorso: true });
   addCapsule('pelvis_front', bones.hips, new THREE.Vector3(-0.072, pHips.y + 0.028, pelFront - 0.076), new THREE.Vector3(0.072, pHips.y + 0.028, pelFront - 0.076), 0.076 + shortsBoost, { isTorso: true });
   addCapsule('glute_core', bones.hips, new THREE.Vector3(-0.075, pHips.y - 0.016, pelBack + 0.082), new THREE.Vector3(0.075, pHips.y - 0.016, pelBack + 0.082), 0.082 + shortsBoost, { isTorso: true });
-  addCapsule('pelvis_lower', bones.hips, new THREE.Vector3(-0.074, pHips.y - 0.075, pelZ + 0.004), new THREE.Vector3(0.074, pHips.y - 0.075, pelZ + 0.004), pelR * 0.92 + shortsBoost * 0.9, { isTorso: true });
+  const pelLowHalfX = Math.max(0.074, pelHalfX);
+  addCapsule('pelvis_lower', bones.hips, new THREE.Vector3(-pelLowHalfX, pHips.y - 0.075, pelZ + 0.004), new THREE.Vector3(pelLowHalfX, pHips.y - 0.075, pelZ + 0.004), pelR * 0.92 + shortsBoost * 0.9, { isTorso: true });
 
   // 2. Waist & Belly (front-anchored belly/ab capsules eliminate 100% of front-waist poke-through!)
   const wLow = hasVerts ? fitTorsoBandStats(verts, 0.99, 1.09, 0.19, isArmVert) : null;
@@ -1193,7 +1194,8 @@ export function buildBoneFittedColliders(
   const ribHX = rib?.found ? clamp(rib.halfW - ribR * 0.70, 0.045, 0.086) : 0.062;
   addCapsule('ribcage_core', bones.spine1, new THREE.Vector3(-ribHX, pSpine1.y + 0.036, 0.5 * (ribF + ribB)), new THREE.Vector3(ribHX, pSpine1.y + 0.036, 0.5 * (ribF + ribB)), ribR * 0.96, { isTorso: true });
   addCapsule('ribcage_front', bones.spine1, new THREE.Vector3(-0.072, pSpine1.y + 0.036, ribF - 0.070), new THREE.Vector3(0.072, pSpine1.y + 0.036, ribF - 0.070), 0.071, { isTorso: true });
-  addCapsule('ribcage_back', bones.spine1, new THREE.Vector3(-0.072, pSpine1.y + 0.040, ribB + 0.070), new THREE.Vector3(0.072, pSpine1.y + 0.040, ribB + 0.070), 0.071, { isTorso: true });
+  const ribBackHX = Math.max(0.086, ribHX + 0.018);
+  addCapsule('ribcage_back', bones.spine1, new THREE.Vector3(-ribBackHX, pSpine1.y + 0.056, ribB + 0.074), new THREE.Vector3(ribBackHX, pSpine1.y + 0.056, ribB + 0.074), 0.074, { isTorso: true });
 
   // 4. Upper Chest, Pecs, Scapula, Traps, Acromion & Axilla (eliminates over-shoulder clipping across poses!)
   const chest = hasVerts ? fitTorsoBandStats(verts, 1.30, 1.44, 0.22, isArmVert) : null;
@@ -1207,19 +1209,22 @@ export function buildBoneFittedColliders(
   addCapsule('back_upper', bones.spine2, new THREE.Vector3(-0.110, pSpine2.y + 0.062, chBack + 0.076), new THREE.Vector3(0.110, pSpine2.y + 0.062, chBack + 0.076), 0.076, { isTorso: true });
   addCapsule('pec_L', bones.spine2, new THREE.Vector3(0.064, pSpine2.y - 0.015, chFront - 0.062), new THREE.Vector3(0.118, pSpine2.y + 0.044, chFront - 0.068), 0.052, { isTorso: true });
   addCapsule('pec_R', bones.spine2, new THREE.Vector3(-0.064, pSpine2.y - 0.015, chFront - 0.062), new THREE.Vector3(-0.118, pSpine2.y + 0.044, chFront - 0.068), 0.052, { isTorso: true });
-  addCapsule('clavicle_L', bones.spine2, new THREE.Vector3(0.065, 1.426, 0.040), new THREE.Vector3(0.145, 1.430, 0.012), 0.039, { isTorso: true });
-  addCapsule('clavicle_R', bones.spine2, new THREE.Vector3(-0.065, 1.426, 0.040), new THREE.Vector3(-0.145, 1.430, 0.012), 0.039, { isTorso: true });
+  const dxSh = Math.abs(pLArm.x) - 0.182;
+  const dySh = pLArm.y - 1.410;
+  const dzBack = chBack - (-0.151);
+  addCapsule('clavicle_L', bones.spine2, new THREE.Vector3(0.065 + 0.5 * dxSh, 1.426 + dySh, 0.040), new THREE.Vector3(0.145 + dxSh, 1.430 + dySh, 0.012), 0.039, { isTorso: true });
+  addCapsule('clavicle_R', bones.spine2, new THREE.Vector3(-(0.065 + 0.5 * dxSh), 1.426 + dySh, 0.040), new THREE.Vector3(-(0.145 + dxSh), 1.430 + dySh, 0.012), 0.039, { isTorso: true });
   // Raised trapezius ridge flush to Mint.gg yMax=1.520
-  addCapsule('trap_L', bones.spine2, new THREE.Vector3(0.072, 1.474, -0.056), new THREE.Vector3(0.148, 1.464, -0.050), 0.048, { isTorso: true });
-  addCapsule('trap_R', bones.spine2, new THREE.Vector3(-0.072, 1.474, -0.056), new THREE.Vector3(-0.148, 1.464, -0.050), 0.048, { isTorso: true });
+  addCapsule('trap_L', bones.spine2, new THREE.Vector3(0.072 + 0.5 * dxSh, 1.474 + dySh, -0.056), new THREE.Vector3(0.148 + dxSh, 1.464 + dySh, -0.050), 0.048, { isTorso: true });
+  addCapsule('trap_R', bones.spine2, new THREE.Vector3(-(0.072 + 0.5 * dxSh), 1.474 + dySh, -0.056), new THREE.Vector3(-(0.148 + dxSh), 1.464 + dySh, -0.050), 0.048, { isTorso: true });
   // Shoulder-tracked acromion ridges + torso-tracked axilla guards
-  addCapsule('acromion_L', bones.leftShoulder, new THREE.Vector3(0.115, 1.454, -0.048), new THREE.Vector3(0.178, 1.440, -0.046), 0.054, { friction: 0.22, isTorso: true });
-  addCapsule('acromion_R', bones.rightShoulder, new THREE.Vector3(-0.115, 1.454, -0.048), new THREE.Vector3(-0.178, 1.440, -0.046), 0.054, { friction: 0.22, isTorso: true });
-  addCapsule('axilla_L', bones.spine2, new THREE.Vector3(0.132, 1.352, -0.036), new THREE.Vector3(0.158, 1.368, -0.044), 0.052, { friction: 0.20, isTorso: true });
-  addCapsule('axilla_R', bones.spine2, new THREE.Vector3(-0.132, 1.352, -0.036), new THREE.Vector3(-0.158, 1.368, -0.044), 0.052, { friction: 0.20, isTorso: true });
+  addCapsule('acromion_L', bones.leftShoulder, new THREE.Vector3(0.115 + dxSh, 1.454 + dySh, -0.048), new THREE.Vector3(0.178 + dxSh, 1.440 + dySh, -0.046), 0.056, { friction: 0.22, isTorso: true });
+  addCapsule('acromion_R', bones.rightShoulder, new THREE.Vector3(-(0.115 + dxSh), 1.454 + dySh, -0.048), new THREE.Vector3(-(0.178 + dxSh), 1.440 + dySh, -0.046), 0.056, { friction: 0.22, isTorso: true });
+  addCapsule('axilla_L', bones.spine2, new THREE.Vector3(0.132 + dxSh, 1.352 + dySh, -0.036), new THREE.Vector3(0.158 + dxSh, 1.368 + dySh, -0.044), 0.052, { friction: 0.20, isTorso: true });
+  addCapsule('axilla_R', bones.spine2, new THREE.Vector3(-(0.132 + dxSh), 1.352 + dySh, -0.036), new THREE.Vector3(-(0.158 + dxSh), 1.368 + dySh, -0.044), 0.052, { friction: 0.20, isTorso: true });
   // Rear shoulder-blade capsules covering Mint.gg zBack=-0.151..-0.137 without lifting shoulder top
-  addCapsule('scapula_L', bones.spine2, new THREE.Vector3(0.088, 1.404, chBack + 0.054), new THREE.Vector3(0.156, 1.412, chBack + 0.058), 0.055, { isTorso: true });
-  addCapsule('scapula_R', bones.spine2, new THREE.Vector3(-0.088, 1.404, chBack + 0.054), new THREE.Vector3(-0.156, 1.412, chBack + 0.058), 0.055, { isTorso: true });
+  addCapsule('scapula_L', bones.spine2, new THREE.Vector3(0.088 + 0.5 * dxSh, 1.376 + dySh, chBack + 0.054), new THREE.Vector3(0.156 + dxSh, 1.388 + dySh, chBack + 0.058), 0.062, { isTorso: true });
+  addCapsule('scapula_R', bones.spine2, new THREE.Vector3(-(0.088 + 0.5 * dxSh), 1.376 + dySh, chBack + 0.054), new THREE.Vector3(-(0.156 + dxSh), 1.388 + dySh, chBack + 0.058), 0.062, { isTorso: true });
 
   // 5. Neck (recessed -4mm inside collar rim so it guides without fighting pinned collar vertices!)
   addCapsule('neck', bones.neck, addV(pNeck, 0, -0.02, -0.020), addV(pHead, 0, 0.01, -0.004), 0.046, { friction: 0.24, isTorso: true });
@@ -1228,9 +1233,9 @@ export function buildBoneFittedColliders(
   void pLSh;
   void pRSh;
   for (const [side, sgn, armBone] of [['L', 1, bones.leftArm], ['R', -1, bones.rightArm]] as const) {
-    addCapsule(`deltoid_cap_${side}`, armBone, new THREE.Vector3(sgn * 0.162, 1.442, -0.048), new THREE.Vector3(sgn * 0.204, 1.428, -0.046), 0.058, { friction: 0.22, isArm: true });
-    addCapsule(`deltoid_front_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.416, -0.008), new THREE.Vector3(sgn * 0.194, 1.404, -0.016), 0.055, { friction: 0.20, isArm: true });
-    addCapsule(`deltoid_rear_${side}`, armBone, new THREE.Vector3(sgn * 0.156, 1.422, -0.082), new THREE.Vector3(sgn * 0.198, 1.412, -0.072), 0.056, { friction: 0.20, isArm: true });
+    addCapsule(`deltoid_cap_${side}`, armBone, new THREE.Vector3(sgn * (0.162 + dxSh), 1.442 + dySh, -0.048), new THREE.Vector3(sgn * (0.204 + dxSh), 1.428 + dySh, -0.046), 0.060, { friction: 0.22, isArm: true });
+    addCapsule(`deltoid_front_${side}`, armBone, new THREE.Vector3(sgn * (0.156 + dxSh), 1.416 + dySh, -0.008), new THREE.Vector3(sgn * (0.194 + dxSh), 1.404 + dySh, -0.016), 0.055, { friction: 0.20, isArm: true });
+    addCapsule(`deltoid_rear_${side}`, armBone, new THREE.Vector3(sgn * (0.156 + dxSh), 1.422 + dySh, -0.082 + dzBack * 0.6), new THREE.Vector3(sgn * (0.198 + dxSh), 1.412 + dySh, -0.072 + dzBack * 0.6), 0.056, { friction: 0.20, isArm: true });
   }
 
   // 7. Upper Arms / Biceps (2 overlapping slice-fitted capsules per arm with +8mm swing pad!)

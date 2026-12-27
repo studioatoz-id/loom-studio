@@ -8,6 +8,7 @@ import { BOTTOM_METRICS } from '../data/bottomSpecs';
 import { STUDIO_SWATCHES } from '../types/studio';
 import type {
   BackdropPreset,
+  BodyType,
   BottomGarmentType,
   ClothSimSettings,
   CollarStyle,
@@ -140,7 +141,31 @@ export function ScenePanel({
             ))}
           </div>
           <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginTop: 2 }}>
-            Human figure mesh via{' '}
+            Mint.gg CC0 bodies · Mixamo &amp; Quaternius CC0 mocap
+          </div>
+        </div>
+
+        <div className="prop-field" style={{ marginBottom: 8 }}>
+          <span className="prop-field-label">Body Figure (Mint.gg CC0)</span>
+          <div className="segmented" style={{ width: '100%' }}>
+            {([
+              { id: 'male', label: 'Male' },
+              { id: 'female', label: 'Female' },
+              { id: 'neutral', label: 'Neutral' },
+            ] as Array<{ id: BodyType; label: string }>).map((b) => (
+              <button
+                key={b.id}
+                id={`btn-body-${b.id}`}
+                className={`segmented-btn ${scene.bodyType === b.id ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => onUpdateScene({ bodyType: b.id })}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginTop: 2 }}>
+            CC0 1.0 base meshes via{' '}
             <a
               href="https://mint.gg/free-3d-human-models"
               target="_blank"
@@ -148,8 +173,7 @@ export function ScenePanel({
               style={{ color: 'var(--accent)', textDecoration: 'none' }}
             >
               mint.gg
-            </a>{' '}
-            (CC0 1.0)
+            </a>
           </div>
         </div>
 

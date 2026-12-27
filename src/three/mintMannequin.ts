@@ -1,34 +1,84 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GARMENT_METRICS } from '../data/uvSpecs';
-import type { GarmentType } from '../types/studio';
+import type { BodyType, GarmentType } from '../types/studio';
 import { ARM_REST_DROOP_RAD, LONG_ARM_REST_DROOP_RAD } from './mannequinRig';
 import type { MannequinBones } from './mannequinRig';
 import { smoothMannequinSkinWeights } from './skinWeights';
 
-const MINT_MODEL_URL = './models/mint-human-figure-t-pose.glb';
+export interface MintBodyConfig {
+  label: string;
+  url: string;
+  shoulderX: number;
+  shoulderY: number;
+  armMaskY: [number, number, number, number];
+  armMaskX: [number, number];
+  armZPivot: number;
+  legNarrow: number;
+  useNormalMap: boolean;
+}
 
-let cachedTemplate: THREE.BufferGeometry | null = null;
-let cachedNormalMap: THREE.Texture | null = null;
-let loadPromise: Promise<{ geo: THREE.BufferGeometry; normalMap: THREE.Texture | null }> | null = null;
+export const MINT_BODY_CONFIGS: Record<BodyType, MintBodyConfig> = {
+  neutral: {
+    label: 'Neutral',
+    url: './models/mint-human-figure-t-pose.glb',
+    shoulderX: 0.182,
+    shoulderY: 1.412,
+    armMaskY: [1.27, 1.33, 1.48, 1.54],
+    armMaskX: [0.165, 0.245],
+    armZPivot: -0.052,
+    legNarrow: 0.28,
+    useNormalMap: true,
+  },
+  male: {
+    label: 'Male',
+    url: './models/mint-male-t-pose.glb',
+    shoulderX: 0.185,
+    shoulderY: 1.416,
+    armMaskY: [1.27, 1.33, 1.49, 1.55],
+    armMaskX: [0.168, 0.245],
+    armZPivot: -0.048,
+    legNarrow: 0.20,
+    useNormalMap: false,
+  },
+  female: {
+    label: 'Female',
+    url: './models/mint-female-t-pose.glb',
+    shoulderX: 0.156,
+    shoulderY: 1.380,
+    armMaskY: [1.24, 1.30, 1.44, 1.50],
+    armMaskX: [0.145, 0.215],
+    armZPivot: -0.046,
+    legNarrow: 0.04,
+    useNormalMap: false,
+  },
+};
+
+type CachedMintAsset = { geo: THREE.BufferGeometry; normalMap: THREE.Texture | null };
+
+const cachedTemplates = new Map<BodyType, CachedMintAsset>();
+const loadPromises = new Map<BodyType, Promise<CachedMintAsset>>();
 
 /**
- * Loads the CC0 1.0 Mint.gg "Human Figure T-Pose" GLB (19,194 tris, smooth featureless mannequin)
- * once, normalizes it to 1.78m height grounded at y=0 facing +Z, and caches its geometry.
+ * Loads a CC0 1.0 Mint.gg T-Pose GLB (Neutral, Male, or Female), normalizes it to
+ * 1.78m height grounded at y=0 facing +Z, and caches its geometry per body type.
  */
-export function loadMintMannequinAsset(): Promise<{ geo: THREE.BufferGeometry; normalMap: THREE.Texture | null }> {
-  if (cachedTemplate) return Promise.resolve({ geo: cachedTemplate, normalMap: cachedNormalMap });
-  if (loadPromise) return loadPromise;
+export function loadMintMannequinAsset(bodyType: BodyType = 'neutral'): Promise<CachedMintAsset> {
+  const existing = cachedTemplates.get(bodyType);
+  if (existing) return Promise.resolve(existing);
+  const inflight = loadPromises.get(bodyType);
+  if (inflight) return inflight;
 
+  const cfg = MINT_BODY_CONFIGS[bodyType];
   const loader = new GLTFLoader();
-  loadPromise = loader
-    .loadAsync(MINT_MODEL_URL)
+  const promise = loader
+    .loadAsync(cfg.url)
     .then((gltf) => {
       let foundMesh: THREE.Mesh | null = null;
       gltf.scene.traverse((obj) => {
         if (!foundMesh && obj instanceof THREE.Mesh && obj.geometry) foundMesh = obj;
       });
-      if (!foundMesh) throw new Error('No mesh found inside Mint.gg GLB');
+      if (!foundMesh) throw new Error(`No mesh found inside Mint.gg ${bodyType} GLB`);
       const mesh = foundMesh as THREE.Mesh;
       const geo = mesh.geometry.clone();
       geo.computeBoundingBox();
@@ -45,20 +95,21 @@ export function loadMintMannequinAsset(): Promise<{ geo: THREE.BufferGeometry; n
 
       let normalMap: THREE.Texture | null = null;
       const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-      if (mat && mat instanceof THREE.MeshStandardMaterial && mat.normalMap) {
+      if (cfg.useNormalMap && mat && mat instanceof THREE.MeshStandardMaterial && mat.normalMap) {
         normalMap = mat.normalMap;
       }
 
-      cachedTemplate = geo;
-      cachedNormalMap = normalMap;
-      return { geo, normalMap };
+      const asset: CachedMintAsset = { geo, normalMap };
+      cachedTemplates.set(bodyType, asset);
+      return asset;
     })
     .catch((err) => {
-      loadPromise = null;
+      loadPromises.delete(bodyType);
       throw err;
     });
 
-  return loadPromise;
+  loadPromises.set(bodyType, promise);
+  return promise;
 }
 
 const smoothstep = (e0: number, e1: number, x: number): number => {
@@ -67,35 +118,36 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
 };
 
 /**
- * Converts the normalized T-Pose Mint.gg mannequin geometry into a naturally proportioned
- * SkinnedMesh bound to our 20-bone Mixamo-compatible skeleton.
- * Preserves Mint.gg's sculpted torso, shoulders, and deltoids — only applies gentle stance
- * alignment and smooth volume-preserving T-pose -> A-pose arm folding, followed by 3 passes
- * of topological Laplacian skin-weight smoothing!
+ * Converts a normalized T-Pose Mint.gg mannequin geometry (Neutral, Male, or Female)
+ * into a naturally proportioned SkinnedMesh bound to our 20-bone Mixamo-compatible skeleton.
+ * Preserves sculpted torso, chest/bust, waist, and deltoids — applies smooth volume-preserving
+ * T-pose -> A-pose arm folding and 3 passes of topological Laplacian skin-weight smoothing!
  */
 export function buildMintSkinnedMannequin(
   templateGeo: THREE.BufferGeometry,
   normalMap: THREE.Texture | null,
   bones: MannequinBones,
   garment: GarmentType,
-  material: THREE.MeshStandardMaterial
+  material: THREE.MeshStandardMaterial,
+  bodyType: BodyType = 'neutral'
 ): THREE.SkinnedMesh {
   const geo = templateGeo.clone();
+  const cfg = MINT_BODY_CONFIGS[bodyType];
   const isLong = GARMENT_METRICS[garment].isLongSleeve;
   const droop = isLong ? LONG_ARM_REST_DROOP_RAD : ARM_REST_DROOP_RAD;
   const boneCount = bones.all.length;
   const idx = (b: THREE.Bone) => bones.all.indexOf(b);
 
-  if (normalMap) {
+  if (cfg.useNormalMap && normalMap) {
     material.normalMap = normalMap;
     material.normalScale.set(0.42, 0.42);
   } else {
     material.normalMap = null;
   }
+  material.needsUpdate = true;
 
-  // Measured Mint.gg glenohumeral shoulder joint landmarks at 1.78m height
-  const shoulderX = 0.182;
-  const shoulderY = 1.412;
+  const shoulderX = cfg.shoulderX;
+  const shoulderY = cfg.shoulderY;
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const count = pos.count;
@@ -152,14 +204,20 @@ export function buildMintSkinnedMannequin(
     const base = i * boneCount;
 
     // 1. Preserve Mint.gg's natural torso/shoulders/deltoids — ONLY apply smooth volume-preserving arm fold
-    const armMaskY = smoothstep(1.27, 1.33, y) * (1 - smoothstep(1.48, 1.54, y));
-    const armMaskX = smoothstep(0.165, 0.245, ax);
+    // Lower the bottom Y cutoff past the torso so drooping T-pose hands (Female y=1.280) fold 100% cleanly!
+    const outT = smoothstep(0.22, 0.32, ax);
+    const yLo0 = cfg.armMaskY[0] + (1.05 - cfg.armMaskY[0]) * outT;
+    const yLo1 = cfg.armMaskY[1] + (1.15 - cfg.armMaskY[1]) * outT;
+    const armMaskY =
+      smoothstep(yLo0, yLo1, y) *
+      (1 - smoothstep(cfg.armMaskY[2], cfg.armMaskY[3], y));
+    const armMaskX = smoothstep(cfg.armMaskX[0], cfg.armMaskX[1], ax);
     const armWeight = armMaskY * armMaskX;
 
     let armReach = 0;
     if (armWeight > 0.001) {
       const pivotX = side * shoulderX;
-      const armZPivot = -0.052 - 0.016 * smoothstep(0.18, 0.30, ax);
+      const armZPivot = cfg.armZPivot - 0.016 * smoothstep(0.18, 0.30, ax);
       const dx = x - pivotX;
       const dy = y - shoulderY;
       const dz = z - armZPivot;
@@ -183,10 +241,10 @@ export function buildMintSkinnedMannequin(
       z = z * (1 - armWeight) + fz * armWeight;
     }
 
-    // 2. Gentle stance alignment below hips so legs align naturally with rig bones & socks
+    // 2. Gentle stance alignment below hips so legs align naturally with rig bones
     if (y < 0.86) {
       const legT = 1 - smoothstep(0.0, 0.84, y);
-      x *= 1 - 0.28 * legT;
+      x *= 1 - cfg.legNarrow * legT;
     }
     pos.setXYZ(i, x, y, z);
 

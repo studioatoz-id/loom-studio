@@ -1790,12 +1790,15 @@ export class NeDOClothController {
         }
       }
 
-      // Final lightweight vertex + triangle-capsule safety projection after strain limiting
-      const safetyMargin = FABRIC_THICK * 0.88;
+      // Final full-thickness vertex + triangle-capsule safety projection after strain limiting
+      const safetyMargin = FABRIC_THICK;
       for (let i = 0; i < this.simCount; i++) {
         if (invM[i] > 0) this.projectVertexAgainstCapsules(X, i, safetyMargin, 0, false);
       }
       this.projectTrianglesAgainstCapsules(X, safetyMargin);
+      for (let i = 0; i < this.simCount; i++) {
+        if (invM[i] > 0) this.projectVertexAgainstCapsules(X, i, safetyMargin, 0, false);
+      }
 
       const invH = 1 / h;
       for (let i = 0; i < this.simCount; i++) {

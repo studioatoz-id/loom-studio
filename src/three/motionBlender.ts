@@ -69,7 +69,6 @@ export class MotionBlender {
   private tmpTwist = new THREE.Quaternion();
   private tmpAxis = new THREE.Vector3();
   private tmpEul = new THREE.Euler();
-  private tmpEulSh = new THREE.Euler();
 
   private ensureCapacity(count: number): void {
     if (this.boneCount === count && this.currSnap && this.fromSnap && this.toSnap) return;
@@ -152,46 +151,17 @@ export class MotionBlender {
       }
     }
 
-    // 2. Reserve slight bend at knees (rx >= 0.02) and elbows (rx <= -0.02)
+    // 2. Realistic 1-DOF human knee hinge limits (no hyperextension, deep compression, or valgus twist)
     for (const kBone of [bones.leftLeg, bones.rightLeg]) {
       const i = idxOf(kBone);
       if (i < 0) continue;
       this.tmpEul.setFromQuaternion(snap.quats[i], 'XYZ');
-      if (this.tmpEul.x < 0.02) {
-        this.tmpEul.x = 0.02;
+      const nx = clamp(this.tmpEul.x, 0.02, 1.32);
+      const ny = clamp(this.tmpEul.y, -0.16, 0.16);
+      const nz = clamp(this.tmpEul.z, -0.12, 0.12);
+      if (nx !== this.tmpEul.x || ny !== this.tmpEul.y || nz !== this.tmpEul.z) {
+        this.tmpEul.set(nx, ny, nz);
         snap.quats[i].setFromEuler(this.tmpEul);
-      }
-    }
-    for (const eBone of [bones.leftForeArm, bones.rightForeArm]) {
-      const i = idxOf(eBone);
-      if (i < 0) continue;
-      this.tmpEul.setFromQuaternion(snap.quats[i], 'XYZ');
-      if (this.tmpEul.x > -0.02) {
-        this.tmpEul.x = -0.02;
-        snap.quats[i].setFromEuler(this.tmpEul);
-      }
-    }
-
-    // 3. Transfer 18% of large upper-arm elevation/protraction onto clavicle
-    const pairs: Array<[THREE.Bone, THREE.Bone, number]> = [
-      [bones.leftShoulder, bones.leftArm, 1],
-      [bones.rightShoulder, bones.rightArm, -1],
-    ];
-    for (const [shBone, armBone, side] of pairs) {
-      const iSh = idxOf(shBone);
-      const iArm = idxOf(armBone);
-      if (iSh < 0 || iArm < 0) continue;
-      this.tmpEul.setFromQuaternion(snap.quats[iArm], 'XYZ');
-      const elev = Math.max(0, side > 0 ? this.tmpEul.z + 0.1 : -this.tmpEul.z + 0.1);
-      const fwdSwing = Math.abs(this.tmpEul.x) > 0.25 ? this.tmpEul.x * 0.18 : 0;
-      if (elev > 0.02 || Math.abs(fwdSwing) > 0.02) {
-        this.tmpEulSh.setFromQuaternion(snap.quats[iSh], 'XYZ');
-        const lift = Math.min(0.22, elev * 0.18);
-        this.tmpEulSh.z += side * lift;
-        this.tmpEulSh.y = clamp(this.tmpEulSh.y + -side * fwdSwing * 0.5, -0.26, 0.26);
-        snap.quats[iSh].setFromEuler(this.tmpEulSh);
-        this.tmpEul.z -= side * lift * 0.55;
-        snap.quats[iArm].setFromEuler(this.tmpEul);
       }
     }
   }

@@ -29,6 +29,7 @@ export type LayoutMode = 'split' | '3d' | '2d';
 export type ChannelView = 'material' | 'color' | 'roughness' | 'metallic' | 'bump' | 'heatmap' | 'weights';
 export type MannequinMode = 'matte-white' | 'graphite' | 'ghost';
 export type MannequinModel = 'mint' | 'procedural';
+export type BodyType = 'neutral' | 'male' | 'female';
 export type ClothSolverMode = 'nedo-iter' | 'nedo-webgpu';
 export type MirrorMode = 'off' | 'panel-x' | 'panel-y' | 'panel-xy' | 'paired' | 'canvas-x';
 export type GpuComputeMode = 'auto' | 'gpu-boost' | 'cpu-eco';
@@ -45,6 +46,7 @@ export type MotionPoseId =
   | 'kick'
   | 'roundhouse'
   | 'hero-guard'
+  | 'dance'
   | 'victory'
   | 'directed'
   | 'custom';
@@ -324,6 +326,7 @@ export interface SceneSettings {
   textureQuality: 1024 | 2048;
   mannequinMode: MannequinMode;
   mannequinModel: MannequinModel;
+  bodyType: BodyType;
   showFullKit: boolean;
   shortsColor: string;
   socksColor: string;
