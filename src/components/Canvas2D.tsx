@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, Grid, Layers, Maximize2, Move, Upload } from 'lucide-react';
+import { Eye, FlipHorizontal2, Grid, Layers, Maximize2, Move, Upload } from 'lucide-react';
 import { CANVAS_SIZE } from '../types/studio';
 import type {
   BezierNode,
@@ -15,6 +15,7 @@ import type {
   TextLayer,
   ToolId,
   ImageLayer,
+  MirrorMode,
 } from '../types/studio';
 import {
   findClosestSegmentPoint,
@@ -24,11 +25,18 @@ import {
   traceBezierPath,
   transformNodes,
 } from '../editor/bezier';
-import { findPanelAt, GARMENT_METRICS, mirrorXInPanel } from '../data/uvSpecs';
+import { findPanelAt, GARMENT_METRICS } from '../data/uvSpecs';
 import { BOTTOM_METRICS } from '../data/bottomSpecs';
 import { drawLayerContent, getChannelCanvas } from '../editor/compositor';
 import type { CompositeTargets, } from '../editor/compositor';
 import type { RasterBufferStore } from '../editor/brush';
+import {
+  MIRROR_MODE_OPTIONS,
+  getLayerReferencePoint,
+  getMirrorGuideLines,
+  mirrorPoints,
+  resolveMirrorTransforms,
+} from '../editor/mirror';
 import { createDefaultFill, createDefaultStroke, createId, SURFACE_FINISH_PRESETS } from '../types/studio';
 
 interface Canvas2DProps {
@@ -286,6 +294,7 @@ export function Canvas2D({
       clipToBelow: false,
       finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
       mask: null,
+      mirror: scene.mirrorEditMode !== 'off' ? scene.mirrorEditMode : undefined,
       nodes: penDraft.nodes,
       closed,
       fill: closed ? createDefaultFill(foregroundColor) : { ...createDefaultFill(foregroundColor), type: 'none' },
@@ -446,8 +455,11 @@ export function Canvas2D({
         // Centerline symmetry guide
         ctx.beginPath();
         ctx.setLineDash([4 / zoom, 6 / zoom]);
-        ctx.strokeStyle = brush.symmetryX ? 'rgba(56, 152, 236, 0.72)' : 'rgba(255, 255, 255, 0.16)';
-        ctx.lineWidth = (brush.symmetryX ? 1.4 : 1) / zoom;
+        ctx.strokeStyle =
+          scene.mirrorEditMode !== 'off' || brush.symmetryX
+            ? 'rgba(56, 189, 248, 0.38)'
+            : 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = (scene.mirrorEditMode !== 'off' || brush.symmetryX ? 1.2 : 1) / zoom;
         ctx.moveTo(p.centerX, p.bounds.y + 10);
         ctx.lineTo(p.centerX, p.bounds.y + p.bounds.h - 10);
         ctx.stroke();
@@ -549,6 +561,38 @@ export function Canvas2D({
       }
     }
 
+    // Active 2D Mirror Axis Guides
+    const activeMirrorMode: MirrorMode =
+      scene.mirrorEditMode !== 'off'
+        ? scene.mirrorEditMode
+        : selectedLayer?.mirror && selectedLayer.mirror !== 'off'
+        ? selectedLayer.mirror
+        : brush.symmetryX
+        ? 'panel-x'
+        : 'off';
+
+    if (activeMirrorMode !== 'off') {
+      const guides = getMirrorGuideLines(uvSpec, activeMirrorMode, cursorWorld);
+      ctx.save();
+      for (const gl of guides) {
+        ctx.beginPath();
+        ctx.setLineDash([7 / zoom, 5 / zoom]);
+        ctx.strokeStyle = gl.isPrimary ? 'rgba(56, 189, 248, 0.92)' : 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = (gl.isPrimary ? 2.0 : 1.2) / zoom;
+        ctx.moveTo(gl.x1, gl.y1);
+        ctx.lineTo(gl.x2, gl.y2);
+        ctx.stroke();
+        if (gl.label) {
+          ctx.setLineDash([]);
+          ctx.font = `600 ${Math.max(9.5, 9 / zoom)}px "JetBrains Mono", monospace`;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(125, 211, 252, 0.92)';
+          ctx.fillText(gl.label, (gl.x1 + gl.x2) * 0.5, Math.min(gl.y1, gl.y2) + 18 / zoom);
+        }
+      }
+      ctx.restore();
+    }
+
     ctx.restore(); // end artboard clip
 
     // Crisp artboard hairline border
@@ -556,21 +600,41 @@ export function Canvas2D({
     ctx.lineWidth = 1 / zoom;
     ctx.strokeRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
-    // Draw Pen Tool Draft Path (live curve rubber-band!)
+    // Draw Pen Tool Draft Path (live curve rubber-band + mirrored cyan preview!)
     if (penDraft && penDraft.nodes.length > 0) {
+      const traceDraft = () => {
+        ctx.beginPath();
+        ctx.moveTo(penDraft.nodes[0].x, penDraft.nodes[0].y);
+        for (let i = 0; i < penDraft.nodes.length - 1; i++) {
+          const a = penDraft.nodes[i];
+          const b = penDraft.nodes[i + 1];
+          ctx.bezierCurveTo(a.outX, a.outY, b.inX, b.inY, b.x, b.y);
+        }
+        const last = penDraft.nodes[penDraft.nodes.length - 1];
+        ctx.bezierCurveTo(last.outX, last.outY, penDraft.previewX, penDraft.previewY, penDraft.previewX, penDraft.previewY);
+      };
+
       ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(penDraft.nodes[0].x, penDraft.nodes[0].y);
-      for (let i = 0; i < penDraft.nodes.length - 1; i++) {
-        const a = penDraft.nodes[i];
-        const b = penDraft.nodes[i + 1];
-        ctx.bezierCurveTo(a.outX, a.outY, b.inX, b.inY, b.x, b.y);
-      }
-      const last = penDraft.nodes[penDraft.nodes.length - 1];
-      ctx.bezierCurveTo(last.outX, last.outY, penDraft.previewX, penDraft.previewY, penDraft.previewX, penDraft.previewY);
+      traceDraft();
       ctx.strokeStyle = '#3898ec';
       ctx.lineWidth = 2 / zoom;
       ctx.stroke();
+
+      if (scene.mirrorEditMode !== 'off') {
+        const ref = penDraft.nodes[0];
+        const xforms = resolveMirrorTransforms(uvSpec, ref.x, ref.y, scene.mirrorEditMode);
+        for (const xf of xforms) {
+          ctx.save();
+          ctx.translate(xf.tx, xf.ty);
+          ctx.scale(xf.sx, xf.sy);
+          traceDraft();
+          ctx.setLineDash([6 / zoom, 4 / zoom]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          ctx.lineWidth = 1.6 / zoom;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
 
       for (let i = 0; i < penDraft.nodes.length; i++) {
         const n = penDraft.nodes[i];
@@ -599,17 +663,52 @@ export function Canvas2D({
       ctx.restore();
     }
 
-    // Draw Transform Gizmo (Select Tool) or Bézier Nodes (Node Edit Tool)
+    // Draw Transform Gizmo (Select Tool) or Bézier Nodes (Node Edit Tool) + live Mirror ghost
     if (selectedLayer && selectedLayer.visible) {
+      const layerMirror = selectedLayer.mirror ?? 'off';
       if (tool === 'node' && selectedLayer.type === 'path') {
+        if (layerMirror !== 'off') {
+          const ref = getLayerReferencePoint(selectedLayer, uvSpec);
+          if (ref) {
+            const xforms = resolveMirrorTransforms(uvSpec, ref.x, ref.y, layerMirror);
+            for (const xf of xforms) {
+              ctx.save();
+              ctx.translate(xf.tx, xf.ty);
+              ctx.scale(xf.sx, xf.sy);
+              traceBezierPath(ctx, selectedLayer.nodes, selectedLayer.closed);
+              ctx.setLineDash([5 / zoom, 4 / zoom]);
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+              ctx.lineWidth = 1.4 / zoom;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
         drawNodeOverlay(ctx, selectedLayer, selectedNodeId, zoom);
       } else if (tool === 'select' || SHAPE_TOOLS.includes(tool) || tool === 'text') {
         const box = getLayerBox(selectedLayer);
-        if (box) drawTransformGizmo(ctx, box, zoom);
+        if (box) {
+          if (layerMirror !== 'off') {
+            const xforms = resolveMirrorTransforms(uvSpec, box.cx, box.cy, layerMirror);
+            for (const xf of xforms) {
+              ctx.save();
+              ctx.translate(xf.tx, xf.ty);
+              ctx.scale(xf.sx, xf.sy);
+              ctx.translate(box.cx, box.cy);
+              ctx.rotate(box.rotation);
+              ctx.setLineDash([5 / zoom, 4 / zoom]);
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+              ctx.lineWidth = 1.4 / zoom;
+              ctx.strokeRect(-box.w / 2, -box.h / 2, box.w, box.h);
+              ctx.restore();
+            }
+          }
+          drawTransformGizmo(ctx, box, zoom);
+        }
       }
     }
 
-    // Brush / Eraser Cursor Preview + Symmetry X Ghost Ring
+    // Brush / Eraser Cursor Preview + multi-point Mirror Ghost Rings
     if ((tool === 'brush' || tool === 'eraser') && cursorWorld) {
       const r = brush.size / 2;
       ctx.save();
@@ -619,14 +718,17 @@ export function Canvas2D({
       ctx.arc(cursorWorld.x, cursorWorld.y, r, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (brush.symmetryX) {
-        const mx = mirrorXInPanel(uvSpec, cursorWorld.x, cursorWorld.y);
-        if (mx !== null) {
-          ctx.strokeStyle = 'rgba(56, 152, 236, 0.75)';
-          ctx.setLineDash([4 / zoom, 4 / zoom]);
-          ctx.beginPath();
-          ctx.arc(mx, cursorWorld.y, r, 0, Math.PI * 2);
-          ctx.stroke();
+      const brushMirror = scene.mirrorEditMode !== 'off' ? scene.mirrorEditMode : brush.symmetryX ? 'panel-x' : 'off';
+      if (brushMirror !== 'off') {
+        const pts = mirrorPoints(uvSpec, cursorWorld.x, cursorWorld.y, brushMirror);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.82)';
+        ctx.setLineDash([4 / zoom, 4 / zoom]);
+        for (const mp of pts) {
+          if (Math.hypot(mp.x - cursorWorld.x, mp.y - cursorWorld.y) > 0.5) {
+            ctx.beginPath();
+            ctx.arc(mp.x, mp.y, r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
         }
       }
       ctx.restore();
@@ -934,6 +1036,7 @@ export function Canvas2D({
         clipToBelow: false,
         finish: { ...SURFACE_FINISH_PRESETS['vinyl-gloss'] },
         mask: null,
+        mirror: scene.mirrorEditMode !== 'off' ? scene.mirrorEditMode : undefined,
         text: 'TEAM',
         fontFamily: 'Oswald',
         fontWeight: 700,
@@ -966,6 +1069,7 @@ export function Canvas2D({
         clipToBelow: false,
         finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
         mask: null,
+        mirror: scene.mirrorEditMode !== 'off' ? scene.mirrorEditMode : undefined,
         shape,
         fill: shape === 'line' ? { ...createDefaultFill(foregroundColor), type: 'none' } : createDefaultFill(foregroundColor),
         stroke: createDefaultStroke(shape === 'line', foregroundColor, shape === 'line' ? 14 : 6),
@@ -1387,6 +1491,46 @@ export function Canvas2D({
           >
             cm
           </button>
+          <div className="divider-v" style={{ height: 14 }} />
+          <button
+            id="btn-mirror-edit"
+            className={`hud-btn ${scene.mirrorEditMode !== 'off' ? 'active' : ''}`}
+            style={
+              scene.mirrorEditMode !== 'off'
+                ? { color: '#7dd3fc', borderColor: 'rgba(56, 189, 248, 0.5)' }
+                : undefined
+            }
+            onClick={() => {
+              const next: MirrorMode = scene.mirrorEditMode === 'off' ? 'panel-x' : 'off';
+              onUpdateScene({ mirrorEditMode: next });
+            }}
+            title="Toggle 2D Layer Mirror Edit (shortcut: M)"
+          >
+            <FlipHorizontal2 size={12} /> Mirror
+          </button>
+          {scene.mirrorEditMode !== 'off' && (
+            <select
+              id="select-mirror-mode"
+              value={scene.mirrorEditMode}
+              onChange={(e) => onUpdateScene({ mirrorEditMode: e.target.value as MirrorMode })}
+              aria-label="2D Mirror mode"
+              style={{
+                height: 22,
+                fontSize: 10,
+                padding: '0 4px',
+                background: 'rgba(15, 23, 35, 0.9)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                color: '#7dd3fc',
+                borderRadius: 4,
+              }}
+            >
+              {MIRROR_MODE_OPTIONS.filter((o) => o.value !== 'off').map((opt) => (
+                <option key={opt.value} value={opt.value} style={{ background: '#18181b', color: '#ececef' }}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="hud-pill">

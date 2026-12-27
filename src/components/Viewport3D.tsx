@@ -5,8 +5,11 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
 import {
   Activity,
+  Bone,
+  Cpu,
   FileUp,
   Grid,
   Paintbrush,
@@ -22,11 +25,25 @@ import {
 import { buildRiggedGarment } from '../three/garmentBuilder';
 import type { BuiltRiggedGarment } from '../three/garmentBuilder';
 import { getFabricPBRSet } from '../three/fabricMaps';
-import { MOTION_PRESETS, applyProceduralPose, retargetAnimationClip } from '../three/motionLibrary';
+import { MOTION_PRESETS, retargetAnimationClip } from '../three/motionLibrary';
 import type { PoseId } from '../three/motionLibrary';
+import { evaluateGaitMetrics } from '../three/gaitMotion';
+import { MotionBlender } from '../three/motionBlender';
+import { parseMotionPrompt } from '../three/motionDirector';
+import { detectClientGPU, resolveEffectiveClothSettings } from '../three/gpuAccelerator';
+import type { ClientGPUInfo } from '../three/gpuAccelerator';
+import { attachSmoothDQSSkinning } from '../three/smoothRigging';
 import { getHeatmapCanvas } from '../editor/compositor';
 import { CANVAS_SIZE } from '../types/studio';
-import type { BottomGarmentType, ChannelView, GarmentSlot, MannequinMode, MotionPoseId, SceneSettings } from '../types/studio';
+import type {
+  BottomGarmentType,
+  ChannelView,
+  GarmentSlot,
+  GpuComputeMode,
+  MannequinMode,
+  MotionPoseId,
+  SceneSettings,
+} from '../types/studio';
 import type { CompositeTargets } from '../editor/compositor';
 
 export type CameraPresetId = 'hero' | 'front' | 'torso' | 'pants' | 'back' | 'left' | 'right' | 'collar';
@@ -37,6 +54,8 @@ export interface Viewport3DHandle {
   exportGLB: (filename: string) => void;
   importMotionFile: (file: File) => Promise<void>;
   resetCloth: () => void;
+  scrubMotion: (norm01: number) => void;
+  runDirectedPrompt: (prompt: string) => { summary: string; suggestedWind?: number };
 }
 
 interface Viewport3DProps {
@@ -54,6 +73,12 @@ interface Viewport3DProps {
   ) => void;
   onTriggerMotionUpload: () => void;
   onNotify: (msg: string) => void;
+  onGpuInfo?: (info: ClientGPUInfo) => void;
+  onTelemetry?: (data: {
+    fps: number;
+    progress: { current: number; duration: number; normalized: number; activeStageLabel: string | null };
+    backends: { top: string; bottom: string };
+  }) => void;
   paused?: boolean;
 }
 
@@ -85,6 +110,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onPaint3DStroke,
     onTriggerMotionUpload,
     onNotify,
+    onGpuInfo,
+    onTelemetry,
     paused = false,
   },
   ref
@@ -93,6 +120,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hoveredPanel, setHoveredPanel] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [detectedGpuTier, setDetectedGpuTier] = useState<string>('pending');
   const pausedRef = useRef(paused);
   const texturesDirtyRef = useRef(false);
   const bottomTexturesDirtyRef = useRef(false);
@@ -103,6 +131,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const rafIdRef = useRef(0);
   const animateFnRef = useRef<(() => void) | null>(null);
   const updateSizeFnRef = useRef<(() => void) | null>(null);
+  const gpuInfoRef = useRef<ClientGPUInfo | null>(null);
+  const scrubRef = useRef<number | null>(null);
+  const smoothDqsUniformRef = useRef<{ value: number }>({ value: scene.smoothRigging ? 1.0 : 0.0 });
+  const motionBlenderRef = useRef<MotionBlender>(new MotionBlender());
+  const onGpuInfoRef = useRef(onGpuInfo);
+  const onTelemetryRef = useRef(onTelemetry);
+  onGpuInfoRef.current = onGpuInfo;
+  onTelemetryRef.current = onTelemetry;
   pausedRef.current = paused;
 
   const threeRef = useRef<{
@@ -137,9 +173,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     animTargetPos: THREE.Vector3 | null;
     animTargetLook: THREE.Vector3 | null;
     sceneSettings: SceneSettings;
-    poseTime: number;
     prevPose: MotionPoseId;
     lastFrameMs: number;
+    fpsAccumFrames: number;
+    fpsAccumTime: number;
+    lastFps: number;
     isPainting: boolean;
     lastSlot: GarmentSlot;
     lastUV: { u: number; v: number } | null;
@@ -252,10 +290,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       const url = URL.createObjectURL(file);
       try {
         let rawClip: THREE.AnimationClip | null = null;
-        if (file.name.toLowerCase().endsWith('.fbx')) {
+        const lowerName = file.name.toLowerCase();
+        if (lowerName.endsWith('.fbx')) {
           const loader = new FBXLoader();
           const obj = await loader.loadAsync(url);
           if (obj.animations && obj.animations.length > 0) rawClip = obj.animations[0];
+        } else if (lowerName.endsWith('.bvh')) {
+          const loader = new BVHLoader();
+          const bvh = await loader.loadAsync(url);
+          if (bvh.clip) rawClip = bvh.clip;
         } else {
           const loader = new GLTFLoader();
           const gltf = await loader.loadAsync(url);
@@ -267,7 +310,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         }
         const retargeted = retargetAnimationClip(rawClip, ctx.garment.bones);
         if (retargeted.tracks.length === 0) {
-          onNotify('Could not match Mixamo/humanoid bone names in clip');
+          onNotify('Could not match Mixamo/BVH humanoid bone names in clip');
           return;
         }
         ctx.customClip = retargeted;
@@ -282,7 +325,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         onNotify(`Loaded motion: ${file.name} (${retargeted.tracks.length} tracks)`);
       } catch (e) {
         console.error(e);
-        onNotify('Failed to load FBX/GLB motion file');
+        onNotify('Failed to load FBX/GLB/BVH motion file');
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -290,6 +333,33 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     resetCloth: () => {
       threeRef.current?.garment?.clothController.reset();
       threeRef.current?.garment?.bottomPart?.clothController.reset();
+    },
+    scrubMotion: (norm01: number) => {
+      scrubRef.current = norm01;
+      const ctx = threeRef.current;
+      if (ctx?.garment && ctx.sceneSettings.pose !== 'custom') {
+        const effPose = ctx.sceneSettings.pose === 'directed' ? 'directed' : (ctx.sceneSettings.pose as PoseId);
+        motionBlenderRef.current.step(
+          ctx.garment.bones,
+          0,
+          effPose,
+          false,
+          ctx.sceneSettings.motionSpeed,
+          ctx.sceneSettings.smoothRigging,
+          norm01
+        );
+        ctx.garment.updateSkeletonOverlay();
+        const effSim = resolveEffectiveClothSettings(ctx.sceneSettings.clothSim, ctx.sceneSettings.gpuMode, gpuInfoRef.current);
+        ctx.garment.clothController.update(1 / 60, effSim);
+        ctx.garment.bottomPart?.clothController.update(1 / 60, effSim);
+        ctx.renderer.render(ctx.threeScene, ctx.camera);
+        scrubRef.current = null;
+      }
+    },
+    runDirectedPrompt: (prompt: string) => {
+      const plan = parseMotionPrompt(prompt);
+      motionBlenderRef.current.setDirectedPlan(plan);
+      return { summary: plan.summary, suggestedWind: plan.suggestedWind };
     },
   }));
 
@@ -477,6 +547,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       metalness: 0.04,
       side: THREE.DoubleSide,
     });
+    attachSmoothDQSSkinning(material, smoothDqsUniformRef.current);
+    attachSmoothDQSSkinning(bottomMaterial, smoothDqsUniformRef.current);
+    attachSmoothDQSSkinning(weightsMaterial, smoothDqsUniformRef.current);
+
+    let mounted = true;
+    void detectClientGPU(renderer).then((info) => {
+      if (!mounted) return;
+      gpuInfoRef.current = info;
+      setDetectedGpuTier(info.tier);
+      onGpuInfoRef.current?.(info);
+    });
 
     const state = {
       renderer,
@@ -510,9 +591,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       animTargetPos: null as THREE.Vector3 | null,
       animTargetLook: null as THREE.Vector3 | null,
       sceneSettings: scene,
-      poseTime: 0.4,
       prevPose: scene.pose,
       lastFrameMs: performance.now(),
+      fpsAccumFrames: 0,
+      fpsAccumTime: 0,
+      lastFps: 0,
       isPainting: false,
       lastSlot: 'top' as GarmentSlot,
       lastUV: null as { u: number; v: number } | null,
@@ -626,21 +709,37 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       state.lastFrameMs = now;
 
       const s = state.sceneSettings;
+      const effCloth = resolveEffectiveClothSettings(s.clothSim, s.gpuMode, gpuInfoRef.current);
       if (state.garment) {
         if (s.pose === 'custom' && state.mixer) {
           if (s.motionPlaying) state.mixer.update(dt * s.motionSpeed);
         } else {
-          if (s.motionPlaying) state.poseTime += dt * s.motionSpeed;
-          applyProceduralPose(state.garment.bones, (s.pose === 'custom' ? 'idle' : s.pose) as PoseId, state.poseTime);
+          const targetPose = s.pose === 'directed' ? 'directed' : (s.pose as PoseId);
+          const { turnRate } = motionBlenderRef.current.step(
+            state.garment.bones,
+            dt,
+            targetPose,
+            s.motionPlaying,
+            s.motionSpeed,
+            s.smoothRigging,
+            scrubRef.current
+          );
+          if (Math.abs(turnRate) > 1e-4 && !s.turntable) {
+            state.garment.root.rotation.y += dt * turnRate;
+          }
         }
+        state.garment.updateSkeletonOverlay();
 
+        const crossedCustom = (state.prevPose === 'custom') !== (s.pose === 'custom');
         if (state.prevPose !== s.pose) {
           state.prevPose = s.pose;
-          state.garment.clothController.reset();
-          state.garment.bottomPart?.clothController.reset();
+          if (crossedCustom) {
+            state.garment.clothController.reset();
+            state.garment.bottomPart?.clothController.reset();
+          }
         }
-        state.garment.clothController.update(dt, s.clothSim);
-        state.garment.bottomPart?.clothController.update(dt, s.clothSim);
+        state.garment.clothController.update(dt, effCloth);
+        state.garment.bottomPart?.clothController.update(dt, effCloth);
 
         if (s.turntable && !state.animTargetPos) {
           state.garment.root.rotation.y += dt * 0.48;
@@ -657,11 +756,28 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       }
       controls.update();
       renderer.render(threeScene, camera);
+
+      state.fpsAccumFrames += 1;
+      state.fpsAccumTime += dt;
+      if (state.fpsAccumTime >= 0.5) {
+        state.lastFps = Math.round(state.fpsAccumFrames / state.fpsAccumTime);
+        state.fpsAccumFrames = 0;
+        state.fpsAccumTime = 0;
+        onTelemetryRef.current?.({
+          fps: state.lastFps,
+          progress: { ...motionBlenderRef.current.getProgress() },
+          backends: {
+            top: state.garment?.clothController.getActiveBackend() ?? 'xpbd-cpu',
+            bottom: state.garment?.bottomPart?.clothController.getActiveBackend() ?? 'xpbd-cpu',
+          },
+        });
+      }
     };
     animateFnRef.current = animate;
     if (!pausedRef.current) animate();
 
     return () => {
+      mounted = false;
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = 0;
@@ -709,8 +825,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     built.root.rotation.y = prevRotY;
     built.setMannequinMode(scene.mannequinMode);
     built.setMannequinModel(scene.mannequinModel);
+    built.setSmoothRigging(scene.smoothRigging);
+    built.setShowSkeleton(scene.showSkeleton);
     built.setBottomGarment(scene.bottomGarment, ctx.bottomMaterial);
-    applyProceduralPose(built.bones, (scene.pose === 'custom' ? 'hero' : scene.pose) as PoseId, ctx.poseTime);
+    const initPose = scene.pose === 'custom' ? 'hero' : scene.pose === 'directed' ? 'directed' : (scene.pose as PoseId);
+    motionBlenderRef.current.reset(initPose, built.bones);
+    built.updateSkeletonOverlay();
     built.clothController.reset();
     built.bottomPart?.clothController.reset();
     ctx.garment = built;
@@ -783,14 +903,30 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     ctx.bottomMaterial.sheenColor.set(scene.bottomBaseColor).lerp(new THREE.Color('#7a7a82'), 0.22);
   }, [scene.bottomBaseColor]);
 
-  // Activate real `nedo-web-sim` WebGPU solver when user selects it or device supports WebGPU
+  // Sync GPU Dual-Quaternion Smooth Skinning uniform & mannequin DQS shader
+  useEffect(() => {
+    smoothDqsUniformRef.current.value = scene.smoothRigging ? 1.0 : 0.0;
+    threeRef.current?.garment?.setSmoothRigging(scene.smoothRigging);
+  }, [scene.smoothRigging, scene.garment, scene.collar]);
+
+  // Sync Motion-Lab skeleton overlay visibility
+  useEffect(() => {
+    threeRef.current?.garment?.setShowSkeleton(scene.showSkeleton);
+  }, [scene.showSkeleton, scene.garment, scene.collar]);
+
+  // Activate or deactivate real `nedo-web-sim` WebGPU solver on BOTH top & pants
   useEffect(() => {
     const ctx = threeRef.current;
-    if (!ctx?.garment || !scene.clothSim.enabled) return;
-    if (scene.clothSim.solver === 'nedo-webgpu') {
-      void ctx.garment.clothController.tryActivateWebGPU();
+    if (!ctx?.garment) return;
+    const eff = resolveEffectiveClothSettings(scene.clothSim, scene.gpuMode, gpuInfoRef.current);
+    if (!eff.enabled || eff.solver !== 'nedo-webgpu') {
+      ctx.garment.clothController.deactivateWebGPU();
+      ctx.garment.bottomPart?.clothController.deactivateWebGPU();
+      return;
     }
-  }, [scene.clothSim.solver, scene.clothSim.enabled, scene.garment, scene.collar]);
+    void ctx.garment.clothController.tryActivateWebGPU();
+    void ctx.garment.bottomPart?.clothController.tryActivateWebGPU();
+  }, [scene.clothSim.solver, scene.clothSim.enabled, scene.gpuMode, scene.garment, scene.collar, scene.bottomGarment, detectedGpuTier]);
 
   // Expose live quantitative diagnostics & view helpers for QA inspection
   useEffect(() => {
@@ -807,6 +943,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         setBottomGarment: (b: BottomGarmentType) => void;
         setActiveSlot: (slot: GarmentSlot) => void;
         setMannequinModel: (m: SceneSettings['mannequinModel']) => void;
+        getGpuInfo: () => ClientGPUInfo | null;
+        setGpuMode: (m: GpuComputeMode) => void;
+        setSmoothRigging: (v: boolean) => void;
+        setShowSkeleton: (v: boolean) => void;
+        getGaitMetrics: () => unknown;
+        runDirectorPrompt: (prompt: string) => unknown;
+        scrubMotion: (norm01: number) => void;
       };
     };
     win.__LOOM_DIAG__ = {
@@ -818,6 +961,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           mannequinLoaded: ctx.garment.mintMannequinMesh !== null,
           hasSocks: Boolean(ctx.garment.root.getObjectByName('kit_socks')),
           bottomGarment: ctx.garment.bottomPart?.bottomType ?? 'none',
+          smoothRigging: ctx.sceneSettings.smoothRigging,
+          gpuMode: ctx.sceneSettings.gpuMode,
           ...ctx.garment.clothController.measureDiagnostics(),
         };
       },
@@ -849,11 +994,21 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         const ctx = threeRef.current;
         if (!ctx?.garment) return;
         const s = ctx.sceneSettings;
+        const effCloth = resolveEffectiveClothSettings(s.clothSim, s.gpuMode, gpuInfoRef.current);
+        const targetPose = s.pose === 'custom' ? 'hero' : s.pose === 'directed' ? 'directed' : (s.pose as PoseId);
         for (let i = 0; i < count; i++) {
-          if (s.motionPlaying) ctx.poseTime += 1 / 60;
-          applyProceduralPose(ctx.garment.bones, (s.pose === 'custom' ? 'hero' : s.pose) as PoseId, ctx.poseTime);
-          ctx.garment.clothController.update(1 / 60, s.clothSim);
-          ctx.garment.bottomPart?.clothController.update(1 / 60, s.clothSim);
+          const { turnRate } = motionBlenderRef.current.step(
+            ctx.garment.bones,
+            1 / 60,
+            targetPose,
+            s.motionPlaying,
+            s.motionSpeed,
+            s.smoothRigging
+          );
+          if (Math.abs(turnRate) > 1e-4) ctx.garment.root.rotation.y += (1 / 60) * turnRate;
+          ctx.garment.updateSkeletonOverlay();
+          ctx.garment.clothController.update(1 / 60, effCloth);
+          ctx.garment.bottomPart?.clothController.update(1 / 60, effCloth);
         }
         ctx.renderer.render(ctx.threeScene, ctx.camera);
       },
@@ -862,6 +1017,43 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       setBottomGarment: (b) => onUpdateScene({ bottomGarment: b }),
       setActiveSlot: (slot) => onUpdateScene({ activeSlot: slot }),
       setMannequinModel: (m) => onUpdateScene({ mannequinModel: m }),
+      getGpuInfo: () => gpuInfoRef.current,
+      setGpuMode: (m) => onUpdateScene({ gpuMode: m }),
+      setSmoothRigging: (v) => onUpdateScene({ smoothRigging: v }),
+      setShowSkeleton: (v) => onUpdateScene({ showSkeleton: v }),
+      getGaitMetrics: () => {
+        const ctx = threeRef.current;
+        if (!ctx) return null;
+        const p = ctx.sceneSettings.pose;
+        const gaitMode =
+          p === 'walk' || p === 'run' || p === 'sprint' || p === 'walk-to-jog' ? p : 'walk-to-jog';
+        return evaluateGaitMetrics(motionBlenderRef.current.getPhaseTime(), gaitMode);
+      },
+      runDirectorPrompt: (prompt: string) => {
+        const plan = parseMotionPrompt(prompt);
+        motionBlenderRef.current.setDirectedPlan(plan);
+        onUpdateScene({
+          pose: 'directed',
+          motionPlaying: true,
+          motionPrompt: prompt,
+          ...(plan.suggestedWind && threeRef.current
+            ? { clothSim: { ...threeRef.current.sceneSettings.clothSim, wind: plan.suggestedWind } }
+            : {}),
+        });
+        return plan;
+      },
+      scrubMotion: (norm01: number) => {
+        const ctx = threeRef.current;
+        if (!ctx?.garment) return;
+        const s = ctx.sceneSettings;
+        const effPose = s.pose === 'custom' ? 'hero' : s.pose === 'directed' ? 'directed' : (s.pose as PoseId);
+        motionBlenderRef.current.step(ctx.garment.bones, 0, effPose, false, s.motionSpeed, s.smoothRigging, norm01);
+        ctx.garment.updateSkeletonOverlay();
+        const effCloth = resolveEffectiveClothSettings(s.clothSim, s.gpuMode, gpuInfoRef.current);
+        ctx.garment.clothController.update(1 / 60, effCloth);
+        ctx.garment.bottomPart?.clothController.update(1 / 60, effCloth);
+        ctx.renderer.render(ctx.threeScene, ctx.camera);
+      },
     };
     return () => {
       delete win.__LOOM_DIAG__;
@@ -1152,12 +1344,32 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
                 {m.label}
               </option>
             ))}
+            {scene.pose === 'directed' && (
+              <option value="directed" style={{ background: '#1e1e22' }}>
+                ✦ Directed Action
+              </option>
+            )}
             {scene.customMotionName && (
               <option value="custom" style={{ background: '#1e1e22' }}>
                 ★ {scene.customMotionName}
               </option>
             )}
           </select>
+          <div className="divider-v" style={{ height: 14 }} />
+          <button
+            id="btn-gpu-mode"
+            className={`hud-btn ${scene.gpuMode !== 'cpu-eco' ? 'active' : ''}`}
+            style={scene.gpuMode === 'gpu-boost' ? { color: '#7dd3fc' } : undefined}
+            onClick={() => {
+              const order: GpuComputeMode[] = ['auto', 'gpu-boost', 'cpu-eco'];
+              const next = order[(order.indexOf(scene.gpuMode) + 1) % order.length];
+              onUpdateScene({ gpuMode: next });
+            }}
+            title={`Client GPU Mode: ${scene.gpuMode} (click to cycle Auto / GPU Boost / Eco)`}
+          >
+            <Cpu size={11} />{' '}
+            {scene.gpuMode === 'gpu-boost' ? 'GPU' : scene.gpuMode === 'cpu-eco' ? 'Eco' : detectedGpuTier === 'webgpu' ? 'WebGPU' : 'Auto'}
+          </button>
         </div>
 
         <div className="hud-pill hud-pill-scroll">
@@ -1211,6 +1423,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           title={`Mannequin: ${scene.mannequinMode} (click to cycle White / Graphite / Ghost)`}
         >
           <User size={13} />
+        </button>
+        <button
+          id="rail-btn-skeleton"
+          className={`hud-btn ${scene.showSkeleton ? 'active' : ''}`}
+          style={{ width: 26, height: 26, padding: 0, color: scene.showSkeleton ? '#7dd3fc' : undefined }}
+          onClick={() => onUpdateScene({ showSkeleton: !scene.showSkeleton })}
+          title="Toggle Motion-Lab skeleton joint overlay"
+        >
+          <Bone size={13} />
         </button>
         <button
           id="rail-btn-kit"
@@ -1295,7 +1516,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           className="hud-btn"
           style={{ width: 26, height: 26, padding: 0 }}
           onClick={onTriggerMotionUpload}
-          title="Import Mixamo / MotionBricks animation (.fbx or .glb)"
+          title="Import Mixamo / MotionBricks / BVH animation (.fbx, .glb, or .bvh)"
         >
           <FileUp size={13} />
         </button>

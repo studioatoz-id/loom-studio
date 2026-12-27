@@ -251,10 +251,14 @@ export function buildMintSkinnedMannequin(
       const footIdx = side > 0 ? iLFoot : iRFoot;
       if (y >= 0.78) {
         const k = smoothstep(0.78, 0.90, y);
-        fullWeights[base + upLegIdx] = 1 - k;
-        fullWeights[base + iHips] = k;
+        const legMask = smoothstep(0.005, 0.032, ax);
+        const wLeg = (1 - k) * legMask;
+        fullWeights[base + upLegIdx] = wLeg;
+        fullWeights[base + iHips] = 1 - wLeg;
       } else if (y >= 0.54) {
-        fullWeights[base + upLegIdx] = 1;
+        const groinFade = y > 0.70 ? smoothstep(0.003, 0.022, ax) : 1;
+        fullWeights[base + upLegIdx] = groinFade;
+        fullWeights[base + iHips] = 1 - groinFade;
       } else if (y >= 0.42) {
         const k = smoothstep(0.42, 0.54, y);
         fullWeights[base + shinIdx] = 1 - k;

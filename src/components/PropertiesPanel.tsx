@@ -1,7 +1,9 @@
 import {
   AlignCenterHorizontal,
+  CopyPlus,
   FlipHorizontal2,
   FlipVertical2,
+  Layers as LayersIcon,
   RotateCcw,
   Spline,
   Trash2,
@@ -16,6 +18,7 @@ import type {
   FillStyle,
   GarmentUVSpec,
   Layer,
+  MirrorMode,
   PanelId,
   PathLayer,
   StrokeStyle,
@@ -26,6 +29,7 @@ import type {
   ImageLayer,
 } from '../types/studio';
 import { getPathBounds, transformNodes } from '../editor/bezier';
+import { MIRROR_MODE_OPTIONS } from '../editor/mirror';
 
 interface PropertiesPanelProps {
   tool: ToolId;
@@ -34,6 +38,10 @@ interface PropertiesPanelProps {
   layer: Layer | null;
   selectedNodeId: string | null;
   uvSpec: GarmentUVSpec;
+  mirrorEditMode: MirrorMode;
+  onUpdateMirrorEditMode: (mode: MirrorMode) => void;
+  onMirrorCloneLayer: (id: string) => void;
+  onBakeLayerMirror: (id: string) => void;
   onUpdateBrush: (patch: Partial<BrushSettings>) => void;
   onUpdateLayer: (id: string, patch: Partial<Layer>, recordHistory?: boolean) => void;
   onConvertShapeToPath: (id: string) => void;
@@ -247,6 +255,10 @@ export function PropertiesPanel({
   layer,
   selectedNodeId,
   uvSpec,
+  mirrorEditMode,
+  onUpdateMirrorEditMode,
+  onMirrorCloneLayer,
+  onBakeLayerMirror,
   onUpdateBrush,
   onUpdateLayer,
   onConvertShapeToPath,
@@ -257,6 +269,7 @@ export function PropertiesPanel({
   compact = false,
 }: PropertiesPanelProps) {
   const showBrush = tool === 'brush' || tool === 'eraser';
+  const activeBrushMirror = mirrorEditMode !== 'off' ? mirrorEditMode : brush.symmetryX ? 'panel-x' : 'off';
 
   return (
     <div>
@@ -269,11 +282,24 @@ export function PropertiesPanel({
             </span>
             <button
               id="btn-symmetry-x"
-              className={`toggle-chip ${brush.symmetryX ? 'active' : ''}`}
-              onClick={() => onUpdateBrush({ symmetryX: !brush.symmetryX })}
-              title="Mirror strokes horizontally across garment panel centerline"
+              className={`toggle-chip ${activeBrushMirror !== 'off' ? 'active' : ''}`}
+              onClick={() => {
+                const next = activeBrushMirror !== 'off' ? 'off' : 'panel-x';
+                onUpdateMirrorEditMode(next);
+                onUpdateBrush({ symmetryX: next !== 'off' });
+              }}
+              title="Toggle mirrored brush strokes (syncs with 2D Mirror Edit mode)"
             >
-              <FlipHorizontal2 size={11} /> Sym X
+              <FlipHorizontal2 size={11} />{' '}
+              {activeBrushMirror === 'paired'
+                ? 'L↔R'
+                : activeBrushMirror === 'panel-xy'
+                ? 'Quad XY'
+                : activeBrushMirror === 'panel-y'
+                ? 'Sym Y'
+                : activeBrushMirror === 'canvas-x'
+                ? 'Canvas X'
+                : 'Sym X'}
             </button>
           </div>
 
@@ -419,6 +445,58 @@ export function PropertiesPanel({
       {!layer && (
         <div className="inspector-section" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
           Select a layer to edit its fill, vector nodes, typography, SVG markup, or PBR finish.
+        </div>
+      )}
+
+      {/* 2D Layer Mirror Edit */}
+      {layer && (
+        <div className="inspector-section">
+          <div className="section-header">
+            <span className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <FlipHorizontal2 size={11} style={{ color: '#38bdf8' }} /> 2D Mirror Edit
+            </span>
+            <span className="prop-val" style={{ color: layer.mirror && layer.mirror !== 'off' ? '#7dd3fc' : undefined }}>
+              {layer.mirror && layer.mirror !== 'off' ? layer.mirror : 'off'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <select
+              id="select-layer-mirror-mode"
+              style={{ flex: 1 }}
+              value={layer.mirror ?? 'off'}
+              onChange={(e) => {
+                const m = e.target.value as MirrorMode;
+                onUpdateLayer(layer.id, { mirror: m }, true);
+              }}
+            >
+              {MIRROR_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="prop-grid-2">
+            <button
+              id="btn-prop-mirror-clone"
+              className="btn btn-sm"
+              style={{ height: 24, fontSize: 10 }}
+              onClick={() => onMirrorCloneLayer(layer.id)}
+              title="Create an independent mirrored copy of this layer"
+            >
+              <CopyPlus size={11} /> Mirror Clone
+            </button>
+            <button
+              id="btn-prop-bake-mirror"
+              className="btn btn-sm"
+              style={{ height: 24, fontSize: 10 }}
+              disabled={!layer.mirror || layer.mirror === 'off'}
+              onClick={() => onBakeLayerMirror(layer.id)}
+              title="Convert live mirror into permanent editable layer(s)"
+            >
+              <LayersIcon size={11} /> Bake Mirror
+            </button>
+          </div>
         </div>
       )}
 

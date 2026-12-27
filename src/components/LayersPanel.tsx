@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FlipHorizontal2,
   Image as ImageIcon,
   Contrast,
   Lock,
@@ -21,7 +22,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { BLEND_MODE_OPTIONS } from '../types/studio';
-import type { BlendMode, GarmentSlot, GarmentUVSpec, Layer } from '../types/studio';
+import type { BlendMode, GarmentSlot, GarmentUVSpec, Layer, MirrorMode } from '../types/studio';
 import { renderLayerThumbnail } from '../editor/compositor';
 import type { RasterBufferStore } from '../editor/brush';
 
@@ -34,6 +35,7 @@ interface LayersPanelProps {
   textureVersion: number;
   activeSlot: GarmentSlot;
   hasBottom: boolean;
+  mirrorEditMode: MirrorMode;
   onSwitchSlot: (slot: GarmentSlot) => void;
   onSelectLayer: (id: string, editMask?: boolean) => void;
   onUpdateLayer: (id: string, patch: Partial<Layer>, recordHistory?: boolean) => void;
@@ -42,6 +44,8 @@ interface LayersPanelProps {
   onToggleMask: (id: string) => void;
   onInvertMask: (id: string) => void;
   onDeleteMask: (id: string) => void;
+  onToggleLayerMirror: (id: string) => void;
+  onMirrorCloneLayer: (id: string) => void;
   onDuplicateLayer: (id: string) => void;
   onDeleteLayer: (id: string) => void;
   onMergeDown: (id: string) => void;
@@ -133,6 +137,7 @@ export function LayersPanel({
   textureVersion,
   activeSlot,
   hasBottom,
+  mirrorEditMode,
   onSwitchSlot,
   onSelectLayer,
   onUpdateLayer,
@@ -141,6 +146,8 @@ export function LayersPanel({
   onToggleMask,
   onInvertMask,
   onDeleteMask,
+  onToggleLayerMirror,
+  onMirrorCloneLayer,
   onDuplicateLayer,
   onDeleteLayer,
   onMergeDown,
@@ -149,6 +156,7 @@ export function LayersPanel({
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  void mirrorEditMode;
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId) || null;
   const selectedArrayIndex = selectedLayer ? layers.findIndex((l) => l.id === selectedLayer.id) : -1;
@@ -275,6 +283,20 @@ export function LayersPanel({
           >
             <Scissors size={12} />
           </button>
+          <button
+            id="btn-layer-mirror"
+            className={`btn-icon ${selectedLayer?.mirror && selectedLayer.mirror !== 'off' ? 'active' : ''}`}
+            style={{
+              width: 26,
+              height: 24,
+              color: selectedLayer?.mirror && selectedLayer.mirror !== 'off' ? '#7dd3fc' : undefined,
+            }}
+            disabled={!selectedLayer}
+            onClick={() => selectedLayer && onToggleLayerMirror(selectedLayer.id)}
+            title="Toggle live 2D Mirror on selected layer"
+          >
+            <FlipHorizontal2 size={12} />
+          </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -295,6 +317,16 @@ export function LayersPanel({
             title="Move Layer Down"
           >
             <ArrowDown size={12} />
+          </button>
+          <button
+            id="btn-layer-mirror-clone"
+            className="btn-icon"
+            style={{ width: 22, height: 24 }}
+            disabled={!selectedLayer}
+            onClick={() => selectedLayer && onMirrorCloneLayer(selectedLayer.id)}
+            title="Create mirrored clone layer"
+          >
+            <FlipHorizontal2 size={11} />
           </button>
           <button
             id="btn-dup-layer"
@@ -418,6 +450,9 @@ export function LayersPanel({
                   <span>{layer.type}</span>
                   {layer.blendMode !== 'normal' && <span>· {layer.blendMode}</span>}
                   {finishPill(layer)}
+                  {layer.mirror && layer.mirror !== 'off' && (
+                    <span className="finish-pill mirror">Mirror</span>
+                  )}
                 </div>
               </div>
 

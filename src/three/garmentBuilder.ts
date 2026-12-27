@@ -20,6 +20,7 @@ import { NeDOClothController } from './nedoCloth';
 import { buildBottomGarment } from './bottomBuilder';
 import type { BuiltBottomGarment } from './bottomBuilder';
 import { paintUnifiedGarmentWeights } from './skinWeights';
+import { attachSmoothDQSSkinning, createSkeletonOverlay } from './smoothRigging';
 
 /** Shared watertight 2-manifold garment topology constants (~1.6-2.0cm isotropic triangles). */
 const TORSO_SEG_U = 32; // must be even so centerline & snapped neck columns match exactly
@@ -1149,6 +1150,9 @@ export interface BuiltRiggedGarment {
   mannequinMaterial: THREE.MeshStandardMaterial;
   setMannequinMode: (mode: MannequinMode) => void;
   setMannequinModel: (model: MannequinModel) => void;
+  setSmoothRigging: (enabled: boolean) => void;
+  setShowSkeleton: (show: boolean) => void;
+  updateSkeletonOverlay: () => void;
   setBottomGarment: (bottom: BottomGarmentType, bottomMaterial: THREE.Material) => void;
   dispose: () => void;
 }
@@ -1176,11 +1180,14 @@ export function buildRiggedGarment(
   const geometries: THREE.BufferGeometry[] = [];
   const paintableMeshes: THREE.SkinnedMesh[] = [];
 
+  const smoothDqsUniform = { value: 1.0 };
   const mannequinMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#dfe2e7'),
     roughness: 0.62,
     metalness: 0.04,
   });
+  attachSmoothDQSSkinning(mannequinMaterial, smoothDqsUniform);
+  const skeletonOverlay = createSkeletonOverlay(root, bones);
   const mannequinMesh = buildMannequinMesh(bones, garment, mannequinMaterial);
   mannequinMesh.bind(skeleton);
   root.add(mannequinMesh);
@@ -1283,6 +1290,16 @@ export function buildRiggedGarment(
       clothController.refitBodyColliders(activeMan, hasBottom, false);
       built.bottomPart?.clothController.refitBodyColliders(activeMan, false);
     },
+    setSmoothRigging: (enabled: boolean) => {
+      smoothDqsUniform.value = enabled ? 1.0 : 0.0;
+    },
+    setShowSkeleton: (show: boolean) => {
+      skeletonOverlay.group.visible = show;
+      if (show) skeletonOverlay.update();
+    },
+    updateSkeletonOverlay: () => {
+      skeletonOverlay.update();
+    },
     setBottomGarment: (bottom: BottomGarmentType, bottomMaterial: THREE.Material) => {
       if (disposed) return;
       if (built.bottomPart) {
@@ -1293,12 +1310,11 @@ export function buildRiggedGarment(
       const changedHas = hasBottom !== nextHasBottom;
       hasBottom = nextHasBottom;
 
-      const savedRot = bones.hips.rotation.clone();
       const savedPos = bones.hips.position.clone();
-      const savedBoneRots = bones.all.map((b) => b.rotation.clone());
+      const savedQuats = bones.all.map((b) => b.quaternion.clone());
 
       if (bottom !== 'none') {
-        for (const b of bones.all) b.rotation.set(0, 0, 0);
+        for (const b of bones.all) b.quaternion.identity();
         bones.hips.position.set(0, 0.94, 0);
         bones.hips.updateMatrixWorld(true);
 
@@ -1310,8 +1326,7 @@ export function buildRiggedGarment(
         }
 
         bones.hips.position.copy(savedPos);
-        bones.hips.rotation.copy(savedRot);
-        bones.all.forEach((b, i) => b.rotation.copy(savedBoneRots[i]));
+        bones.all.forEach((b, i) => b.quaternion.copy(savedQuats[i]));
         bones.hips.updateMatrixWorld(true);
 
         if (changedHas) {
@@ -1326,6 +1341,7 @@ export function buildRiggedGarment(
     },
     dispose: () => {
       disposed = true;
+      skeletonOverlay.dispose();
       built.bottomPart?.dispose();
       built.bottomPart = null;
       clothController.dispose();
@@ -1340,11 +1356,10 @@ export function buildRiggedGarment(
   loadMintMannequinAsset()
     .then(({ geo, normalMap }) => {
       if (disposed) return;
-      const savedRot = bones.hips.rotation.clone();
       const savedPos = bones.hips.position.clone();
-      const savedBoneRots = bones.all.map((b) => b.rotation.clone());
+      const savedQuats = bones.all.map((b) => b.quaternion.clone());
 
-      for (const b of bones.all) b.rotation.set(0, 0, 0);
+      for (const b of bones.all) b.quaternion.identity();
       bones.hips.position.set(0, 0.94, 0);
       bones.hips.updateMatrixWorld(true);
 
@@ -1359,8 +1374,7 @@ export function buildRiggedGarment(
       }
 
       bones.hips.position.copy(savedPos);
-      bones.hips.rotation.copy(savedRot);
-      bones.all.forEach((b, i) => b.rotation.copy(savedBoneRots[i]));
+      bones.all.forEach((b, i) => b.quaternion.copy(savedQuats[i]));
       bones.hips.updateMatrixWorld(true);
 
       if (currentModel === 'mint') {

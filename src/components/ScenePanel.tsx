@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { ExternalLink, FileUp, Pause, Play, RotateCcw, Wind } from 'lucide-react';
+import { Bone, Cpu, ExternalLink, FileUp, Pause, Play, RotateCcw, Sparkles, Wind } from 'lucide-react';
 import { MOTION_PRESETS } from '../three/motionLibrary';
+import { DIRECTOR_PROMPT_EXAMPLES } from '../three/motionDirector';
 import { probeNeDOWebGPU } from '../three/nedoCloth';
+import type { ClientGPUInfo } from '../three/gpuAccelerator';
 import { BOTTOM_METRICS } from '../data/bottomSpecs';
 import { STUDIO_SWATCHES } from '../types/studio';
 import type {
@@ -12,6 +14,7 @@ import type {
   FabricType,
   GarmentSlot,
   GarmentType,
+  GpuComputeMode,
   LightingPreset,
   MannequinMode,
   MannequinModel,
@@ -21,7 +24,13 @@ import type {
 
 interface ScenePanelProps {
   scene: SceneSettings;
+  gpuInfo: ClientGPUInfo | null;
+  liveFps: number;
+  motionProgress: { current: number; duration: number; normalized: number; activeStageLabel: string | null };
+  activeBackends: { top: string; bottom: string };
   onUpdateScene: (patch: Partial<SceneSettings>) => void;
+  onRunMotionPrompt: (prompt: string) => void;
+  onScrubMotion: (norm01: number) => void;
   onTriggerMotionUpload: () => void;
   onResetCloth: () => void;
   onEditBottomIn2D?: () => void;
@@ -63,7 +72,13 @@ const FABRICS: Array<{ id: FabricType; label: string }> = [
 
 export function ScenePanel({
   scene,
+  gpuInfo,
+  liveFps,
+  motionProgress,
+  activeBackends,
   onUpdateScene,
+  onRunMotionPrompt,
+  onScrubMotion,
   onTriggerMotionUpload,
   onResetCloth,
   onEditBottomIn2D,
@@ -71,6 +86,7 @@ export function ScenePanel({
 }: ScenePanelProps) {
   const [webgpuStatus, setWebgpuStatus] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [promptDraft, setPromptDraft] = useState(scene.motionPrompt);
 
   const updateCloth = (patch: Partial<ClothSimSettings>) => {
     onUpdateScene({ clothSim: { ...scene.clothSim, ...patch } });
@@ -83,6 +99,7 @@ export function ScenePanel({
       setWebgpuStatus(res.reason);
       if (res.available) {
         updateCloth({ solver: 'nedo-webgpu' });
+        onUpdateScene({ gpuMode: 'gpu-boost' });
       }
     } finally {
       setProbing(false);
@@ -91,7 +108,7 @@ export function ScenePanel({
 
   return (
     <div className="inspector-scroll">
-      {/* Mannequin & Stock / Mixamo Motion */}
+      {/* Mannequin & Multi-Repo Motion Engine */}
       <div className="inspector-section">
         <div className="section-header">
           <span className="section-title">Mannequin &amp; Motion</span>
@@ -153,22 +170,92 @@ export function ScenePanel({
           ))}
         </div>
 
+        {/* Scenario-inspired Action Prompt Director */}
+        <div className="prop-field" style={{ marginBottom: 9 }}>
+          <span className="prop-field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Sparkles size={10} style={{ color: '#38bdf8' }} /> Action Prompt Director
+          </span>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              id="input-motion-prompt"
+              type="text"
+              placeholder="e.g. Walk into a jog and back"
+              value={promptDraft}
+              style={{ flex: 1, fontSize: 10.5 }}
+              onChange={(e) => setPromptDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && promptDraft.trim()) {
+                  onRunMotionPrompt(promptDraft.trim());
+                }
+              }}
+            />
+            <button
+              id="btn-run-motion-prompt"
+              className="btn btn-sm"
+              style={{ height: 26, padding: '0 8px', background: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: '#7dd3fc' }}
+              onClick={() => onRunMotionPrompt(promptDraft.trim() || DIRECTOR_PROMPT_EXAMPLES[0])}
+            >
+              Direct
+            </button>
+          </div>
+          <div className="prompt-chip-row">
+            {DIRECTOR_PROMPT_EXAMPLES.map((ex) => (
+              <button
+                key={ex}
+                className="prompt-chip"
+                onClick={() => {
+                  setPromptDraft(ex);
+                  onRunMotionPrompt(ex);
+                }}
+              >
+                {ex.length > 26 ? `${ex.slice(0, 24)}…` : ex}
+              </button>
+            ))}
+          </div>
+          {scene.pose === 'directed' && motionProgress.activeStageLabel && (
+            <div style={{ fontSize: 9.5, color: '#7dd3fc', fontFamily: 'var(--font-mono)', marginTop: 3 }}>
+              Stage: {motionProgress.activeStageLabel}
+            </div>
+          )}
+        </div>
+
         <div className="prop-grid-2" style={{ marginBottom: 8 }}>
           {MOTION_PRESETS.map((p) => (
             <button
               key={p.id}
+              id={`btn-pose-${p.id}`}
               className={`toggle-chip ${scene.pose === p.id ? 'active' : ''}`}
-              style={{ justifyContent: 'center', fontSize: 10.5 }}
+              style={{ justifyContent: 'center', fontSize: 10, padding: '0 5px' }}
               onClick={() =>
                 onUpdateScene({
                   pose: p.id as MotionPoseId,
                   motionPlaying: p.defaultPlaying,
                 })
               }
+              title={`${p.label} (${p.source})`}
             >
               {p.label}
             </button>
           ))}
+        </div>
+
+        {/* Timeline Scrubber */}
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <div className="prop-field-label">
+            <span>Timeline</span>
+            <span className="prop-val">
+              {motionProgress.current.toFixed(1)}s / {motionProgress.duration.toFixed(1)}s
+            </span>
+          </div>
+          <input
+            id="range-motion-scrub"
+            type="range"
+            min={0}
+            max={1}
+            step={0.005}
+            value={motionProgress.normalized}
+            onChange={(e) => onScrubMotion(Number(e.target.value))}
+          />
         </div>
 
         <div className="prop-field" style={{ marginBottom: 8 }}>
@@ -186,13 +273,33 @@ export function ScenePanel({
           />
         </div>
 
+        {/* Smooth Rigging (DQS) & Skeleton Overlay */}
+        <div className="prop-grid-2" style={{ marginBottom: 8 }}>
+          <button
+            id="btn-smooth-rigging"
+            className={`toggle-chip ${scene.smoothRigging ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ smoothRigging: !scene.smoothRigging })}
+            title="GPU Dual-Quaternion Smooth Skinning + ankle/clavicle twist correction"
+          >
+            Smooth Rig (DQS)
+          </button>
+          <button
+            id="btn-toggle-skeleton"
+            className={`toggle-chip ${scene.showSkeleton ? 'active' : ''}`}
+            onClick={() => onUpdateScene({ showSkeleton: !scene.showSkeleton })}
+            title="Show Motion-Lab joint skeleton overlay through clothing"
+          >
+            <Bone size={11} /> Skeleton
+          </button>
+        </div>
+
         <button
           id="btn-scene-import-motion"
           className="btn"
           style={{ width: '100%', marginBottom: 6 }}
           onClick={onTriggerMotionUpload}
         >
-          <FileUp size={12} /> Import Mixamo / MotionBricks (.fbx/.glb)
+          <FileUp size={12} /> Import Mixamo / BVH / GLB (.fbx/.glb/.bvh)
         </button>
         {scene.customMotionName && (
           <div style={{ fontSize: 10, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
@@ -201,7 +308,7 @@ export function ScenePanel({
         )}
       </div>
 
-      {/* NeDO Cloth Simulation */}
+      {/* NeDO Cloth Sim & Client-Side GPU Acceleration */}
       <div className="inspector-section">
         <div className="section-header">
           <span className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -216,9 +323,64 @@ export function ScenePanel({
           </button>
         </div>
 
+        <div className="prop-field" style={{ marginBottom: 7 }}>
+          <span className="prop-field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Cpu size={10} style={{ color: '#38bdf8' }} /> Client GPU Compute
+          </span>
+          <div className="segmented" style={{ width: '100%' }}>
+            {([
+              { id: 'auto', label: 'Auto' },
+              { id: 'gpu-boost', label: 'GPU Boost' },
+              { id: 'cpu-eco', label: 'Eco' },
+            ] as Array<{ id: GpuComputeMode; label: string }>).map((g) => (
+              <button
+                key={g.id}
+                id={`btn-gpu-${g.id}`}
+                className={`segmented-btn ${scene.gpuMode === g.id ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => onUpdateScene({ gpuMode: g.id })}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="gpu-status-card">
+          <div style={{ color: '#7dd3fc', fontWeight: 600 }}>
+            {gpuInfo ? gpuInfo.summary : 'Detecting client GPU…'}
+          </div>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, opacity: 0.9 }}>
+            Top: {activeBackends.top === 'nedo-webgpu' ? 'WebGPU' : 'XPBD CPU'} · Pants:{' '}
+            {scene.bottomGarment === 'none'
+              ? '—'
+              : activeBackends.bottom === 'nedo-webgpu'
+              ? 'WebGPU'
+              : 'XPBD CPU'}{' '}
+            · DQS: {scene.smoothRigging ? 'GPU' : 'LBS'} · {liveFps > 0 ? `${liveFps} fps` : '—'}
+          </div>
+        </div>
+
         <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Watertight 2-manifold cloth · 51 bone-fitted capsules · analytic triangle-capsule contact (
-          {scene.clothSim.solver === 'nedo-webgpu' ? 'NeDO WebGPU' : 'XPBD-NeDO CPU'}).{' '}
+          Watertight 2-manifold cloth · 51 bone-fitted capsules · analytic contact.{' '}
+          <a
+            href="https://github.com/na-bey/gait-motion"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+          >
+            gait-motion
+          </a>{' '}
+          ·{' '}
+          <a
+            href="https://github.com/gokayfem/conceptual-smooth-rigging"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+          >
+            smooth-rig
+          </a>{' '}
+          ·{' '}
           <a
             href="https://github.com/scottstts/NeDO-Web-Sim"
             target="_blank"
@@ -226,24 +388,6 @@ export function ScenePanel({
             style={{ color: 'var(--accent)', textDecoration: 'none' }}
           >
             NeDO-Web-Sim <ExternalLink size={8} style={{ verticalAlign: 'middle' }} />
-          </a>{' '}
-          ·{' '}
-          <a
-            href="https://zhoujingyu.com/nedo.pdf"
-            target="_blank"
-            rel="noreferrer"
-            style={{ color: 'var(--accent)', textDecoration: 'none' }}
-          >
-            Paper
-          </a>{' '}
-          ·{' '}
-          <a
-            href="https://github.com/zhojyu/nedo"
-            target="_blank"
-            rel="noreferrer"
-            style={{ color: 'var(--accent)', textDecoration: 'none' }}
-          >
-            GitHub
           </a>
         </div>
 

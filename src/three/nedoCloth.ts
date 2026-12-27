@@ -933,6 +933,17 @@ export class NeDOClothController {
       : { available: false, reason: 'XPBD-NeDO CPU Active (analytic triangle-capsule surface contact)' };
   }
 
+  deactivateWebGPU(): void {
+    if (this.webgpuBackend) {
+      this.webgpuBackend.dispose();
+      this.webgpuBackend = null;
+    }
+    this.activeBackend = 'xpbd-cpu';
+    this.webgpuInitPromise = null;
+    this.recomputeSmoothSimNormals(this.simPos, this.simNormals);
+    this.flushToRenderMeshes();
+  }
+
   refitBodyColliders(
     mannequinMesh: THREE.SkinnedMesh | null,
     showFullKit: boolean,
@@ -942,10 +953,10 @@ export class NeDOClothController {
 
     const savedRootRot = this.root.rotation.clone();
     const savedPos = this.bones.hips.position.clone();
-    const savedRots = this.bones.all.map((b) => b.rotation.clone());
+    const savedQuats = this.bones.all.map((b) => b.quaternion.clone());
 
     this.root.rotation.set(0, 0, 0);
-    for (const b of this.bones.all) b.rotation.set(0, 0, 0);
+    for (const b of this.bones.all) b.quaternion.identity();
     this.bones.hips.position.set(0, 0.94, 0);
     this.root.updateMatrixWorld(true);
 
@@ -958,7 +969,7 @@ export class NeDOClothController {
 
     this.root.rotation.copy(savedRootRot);
     this.bones.hips.position.copy(savedPos);
-    this.bones.all.forEach((b, i) => b.rotation.copy(savedRots[i]));
+    this.bones.all.forEach((b, i) => b.quaternion.copy(savedQuats[i]));
     this.root.updateMatrixWorld(true);
 
     this.snapshotBoneMatrices(true);

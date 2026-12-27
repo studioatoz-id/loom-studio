@@ -12,6 +12,9 @@ import {
   updateBoneFittedCapsules,
 } from './bodyField';
 import type { BoneFittedCapsule, ClothBodyMetrics, ClosestTriSegmentResult } from './bodyField';
+import { probeNeDOWebGPU } from './nedoCloth';
+import type { ActiveClothBackend } from './nedoCloth';
+import type { NeDOWebGPUBackend } from './nedoWebGpuBridge';
 
 interface PantsPanelTwin {
   name: string;
@@ -59,6 +62,7 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
 };
 
 export interface PantsDiagnostics extends ClothBodyMetrics {
+  backend: ActiveClothBackend;
   simVertices: number;
   simTriangles: number;
   colliderCount: number;
@@ -130,7 +134,17 @@ export class PantsClothController {
   private lowerCapsules: BoneFittedCapsule[] = [];
   private active = false;
   private initialized = false;
+  private disposed = false;
   private time = 0;
+
+  private webgpuBackend: NeDOWebGPUBackend | null = null;
+  private webgpuInitPromise: Promise<boolean> | null = null;
+  private activeBackend: ActiveClothBackend = 'xpbd-cpu';
+  private pinnedIndices: Uint32Array = new Uint32Array(0);
+  private springIndices: Uint32Array = new Uint32Array(0);
+  private springStiffness: Float32Array = new Float32Array(0);
+  private pinTargetsBuf: Float32Array = new Float32Array(0);
+  private springTargetsBuf: Float32Array = new Float32Array(0);
 
   private tmpV = new THREE.Vector3();
   private tmpInvRoot = new THREE.Matrix4();
@@ -330,7 +344,7 @@ export class PantsClothController {
         : 0.14;
     const legMaxDev =
       this.bottomType === 'slim-jeans'
-        ? 0.028
+        ? 0.036
         : this.bottomType === 'joggers'
         ? 0.042
         : this.bottomType === 'wide-trousers' || this.bottomType === 'athletic-shorts'
@@ -675,10 +689,10 @@ export class PantsClothController {
 
     const savedRootRot = this.root.rotation.clone();
     const savedPos = this.bones.hips.position.clone();
-    const savedRots = this.bones.all.map((b) => b.rotation.clone());
+    const savedQuats = this.bones.all.map((b) => b.quaternion.clone());
 
     this.root.rotation.set(0, 0, 0);
-    for (const b of this.bones.all) b.rotation.set(0, 0, 0);
+    for (const b of this.bones.all) b.quaternion.identity();
     this.bones.hips.position.set(0, 0.94, 0);
     this.root.updateMatrixWorld(true);
 
@@ -691,11 +705,18 @@ export class PantsClothController {
 
     this.root.rotation.copy(savedRootRot);
     this.bones.hips.position.copy(savedPos);
-    this.bones.all.forEach((b, i) => b.rotation.copy(savedRots[i]));
+    this.bones.all.forEach((b, i) => b.quaternion.copy(savedQuats[i]));
     this.root.updateMatrixWorld(true);
 
     this.snapshotBoneMatrices(true);
-    if (conformRest) this.reset();
+    if (conformRest) {
+      if (this.webgpuBackend) {
+        this.webgpuBackend.dispose();
+        this.webgpuBackend = null;
+        this.activeBackend = 'xpbd-cpu';
+      }
+      this.reset();
+    }
   }
 
   private conformRestToBody(mannequinMesh: THREE.SkinnedMesh): void {
@@ -1257,11 +1278,16 @@ export class PantsClothController {
           X[ib] -= dx * corr * wB; X[ib + 1] -= dy * corr * wB; X[ib + 2] -= dz * corr * wB;
         }
       }
-      const safety = LEG_MARGIN * 0.9;
+      const safety = LEG_MARGIN;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < this.simCount; i++) {
+          if (invM[i] > 0) this.projectVertexAgainstCapsules(X, i, safety);
+        }
+        this.projectTrianglesAgainstCapsules(X, safety);
+      }
       for (let i = 0; i < this.simCount; i++) {
         if (invM[i] > 0) this.projectVertexAgainstCapsules(X, i, safety);
       }
-      this.projectTrianglesAgainstCapsules(X, safety);
 
       const invH = 1 / h;
       for (let i = 0; i < this.simCount; i++) {
@@ -1279,10 +1305,118 @@ export class PantsClothController {
     }
   }
 
+  getActiveBackend(): ActiveClothBackend {
+    return this.webgpuBackend && !this.webgpuBackend.failed ? this.activeBackend : 'xpbd-cpu';
+  }
+
+  private packPinAndSpringTargets(): void {
+    const T = this.targetPos;
+    if (this.pinnedIndices.length === 0) {
+      const pins: number[] = [];
+      const springs: number[] = [];
+      const stiff: number[] = [];
+      for (let i = 0; i < this.simCount; i++) {
+        if (this.invMass[i] === 0) {
+          pins.push(i);
+        } else if (this.tetherW[i] > 0.04) {
+          springs.push(i);
+          stiff.push(Math.max(4.0, Math.min(28.0, this.tetherW[i] * 55.0)));
+        }
+      }
+      this.pinnedIndices = Uint32Array.from(pins);
+      this.springIndices = Uint32Array.from(springs);
+      this.springStiffness = Float32Array.from(stiff);
+      this.pinTargetsBuf = new Float32Array(pins.length * 3);
+      this.springTargetsBuf = new Float32Array(springs.length * 3);
+    }
+    for (let p = 0; p < this.pinnedIndices.length; p++) {
+      const vi = this.pinnedIndices[p] * 3;
+      this.pinTargetsBuf[p * 3] = T[vi];
+      this.pinTargetsBuf[p * 3 + 1] = T[vi + 1];
+      this.pinTargetsBuf[p * 3 + 2] = T[vi + 2];
+    }
+    for (let s = 0; s < this.springIndices.length; s++) {
+      const vi = this.springIndices[s] * 3;
+      this.springTargetsBuf[s * 3] = T[vi];
+      this.springTargetsBuf[s * 3 + 1] = T[vi + 1];
+      this.springTargetsBuf[s * 3 + 2] = T[vi + 2];
+    }
+  }
+
+  async tryActivateWebGPU(): Promise<{ available: boolean; reason: string }> {
+    if (this.webgpuBackend && !this.webgpuBackend.failed) {
+      return { available: true, reason: 'NeDO WebGPU Active (pants)' };
+    }
+    const probe = await probeNeDOWebGPU();
+    if (!probe.available || this.disposed) return probe;
+
+    if (!this.webgpuInitPromise) {
+      this.webgpuInitPromise = (async () => {
+        try {
+          const { NeDOWebGPUBackend: BackendClass } = await import('./nedoWebGpuBridge');
+          this.sampleSkinnedTargets(1.0, false);
+          this.packPinAndSpringTargets();
+          const backend = await BackendClass.create({
+            basePos: this.basePos,
+            simTris: this.simTris,
+            pinnedIndices: this.pinnedIndices,
+            springIndices: this.springIndices,
+            springStiffness: this.springStiffness,
+            capsules: this.lowerCapsules.length > 0 ? this.lowerCapsules : this.capsules,
+            initialPinTargets: this.pinTargetsBuf,
+            initialSpringTargets: this.springTargetsBuf,
+            label: 'loom_pants',
+            bodyContactRadius: 0.008,
+          });
+          if (this.disposed) {
+            backend.dispose();
+            return false;
+          }
+          this.webgpuBackend = backend;
+          this.activeBackend = 'nedo-webgpu';
+          return true;
+        } catch (err) {
+          console.warn('Pants WebGPU backend unavailable; falling back to XPBD-NeDO CPU.', err);
+          this.activeBackend = 'xpbd-cpu';
+          return false;
+        } finally {
+          this.webgpuInitPromise = null;
+        }
+      })();
+    }
+
+    const ok = await this.webgpuInitPromise;
+    return ok
+      ? { available: true, reason: 'NeDO WebGPU Active (pants)' }
+      : { available: false, reason: 'XPBD-NeDO CPU Active (pants)' };
+  }
+
+  deactivateWebGPU(): void {
+    if (this.webgpuBackend) {
+      this.webgpuBackend.dispose();
+      this.webgpuBackend = null;
+    }
+    this.activeBackend = 'xpbd-cpu';
+    this.webgpuInitPromise = null;
+    this.recomputeSmoothSimNormals(this.simPos, this.simNormals);
+    this.flushToRenderMeshes();
+  }
+
   reset(): void {
     this.snapshotBoneMatrices(true);
     this.sampleSkinnedTargets(1.0, true);
     this.initialized = true;
+    if (this.webgpuBackend && !this.webgpuBackend.failed) {
+      this.packPinAndSpringTargets();
+      this.webgpuBackend.reset(
+        this.basePos,
+        this.lowerCapsules.length > 0 ? this.lowerCapsules : this.capsules,
+        this.pinTargetsBuf,
+        this.springTargetsBuf
+      );
+      this.flushToRenderMeshes();
+      return;
+    }
     const cfg: ClothSimSettings = {
       enabled: true, solver: 'nedo-iter', iterations: 4,
       stretchStiffness: 26, bendStiffness: 0.45, friction: 0.5, wind: 0.15, gravity: 9.81,
@@ -1310,10 +1444,31 @@ export class PantsClothController {
     if (!this.initialized) this.reset();
     else this.snapshotBoneMatrices(false);
 
-    const itersPerSub = clamp(Math.round(settings.iterations / 2), 2, 3);
-    this.stepInternal(dt, settings, 2, itersPerSub);
-    this.recomputeSmoothSimNormals(this.simPos, this.simNormals);
-    this.flushToRenderMeshes();
+    if (this.webgpuBackend && !this.webgpuBackend.failed) {
+      this.sampleSkinnedTargets(1.0, false);
+      this.packPinAndSpringTargets();
+      this.webgpuBackend.step(
+        dt,
+        settings,
+        this.lowerCapsules.length > 0 ? this.lowerCapsules : this.capsules,
+        this.pinTargetsBuf,
+        this.springTargetsBuf,
+        this.simPos,
+        this.simNormals
+      );
+      this.activeBackend = 'nedo-webgpu';
+      this.flushToRenderMeshes();
+    } else {
+      if (this.webgpuBackend?.failed) {
+        this.webgpuBackend.dispose();
+        this.webgpuBackend = null;
+      }
+      this.activeBackend = 'xpbd-cpu';
+      const itersPerSub = clamp(Math.round(settings.iterations / 2), 2, 3);
+      this.stepInternal(dt, settings, 2, itersPerSub);
+      this.recomputeSmoothSimNormals(this.simPos, this.simNormals);
+      this.flushToRenderMeshes();
+    }
 
     if (!this.active) {
       for (const tw of this.panelTwins) { tw.skinnedMesh.visible = false; tw.simMesh.visible = true; }
@@ -1339,6 +1494,7 @@ export class PantsClothController {
     );
     return {
       ...metrics,
+      backend: this.getActiveBackend(),
       nonManifoldEdges: this.nonManifoldCount,
       simVertices: this.simCount,
       simTriangles: this.simTris.length / 3,
@@ -1348,6 +1504,12 @@ export class PantsClothController {
   }
 
   dispose(): void {
+    this.disposed = true;
+    if (this.webgpuBackend) {
+      this.webgpuBackend.dispose();
+      this.webgpuBackend = null;
+    }
+    this.activeBackend = 'xpbd-cpu';
     for (const tw of this.panelTwins) { tw.simGeo.dispose(); tw.simMesh.parent?.remove(tw.simMesh); }
     for (const sl of this.slaveTwins) { sl.simGeo.dispose(); sl.simMesh.parent?.remove(sl.simMesh); }
     for (const sf of this.surfaceSlaves) { sf.simGeo.dispose(); sf.simMesh.parent?.remove(sf.simMesh); }

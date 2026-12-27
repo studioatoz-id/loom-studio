@@ -16,6 +16,12 @@ import type {
 } from '../types/studio';
 import { bezierNodesToSvgD, getPathBounds, shapeToBezierNodes, traceBezierPath } from './bezier';
 import type { RasterBufferStore } from './brush';
+import {
+  PAIRED_PANELS,
+  drawMirroredPaintBuffer,
+  getLayerReferencePoint,
+  resolveMirrorTransforms,
+} from './mirror';
 
 /** Asset image cache for SVG markup and uploaded PNG/JPG images so compositing is instant. */
 const svgImageCache = new Map<string, { img: HTMLImageElement; ready: boolean }>();
@@ -115,8 +121,8 @@ function applyStrokeStyle(ctx: CanvasRenderingContext2D, stroke: StrokeStyle): v
   ctx.setLineDash(stroke.dash);
 }
 
-/** Draws a single layer's content in canonical [0..2048] coordinate space onto ctx. */
-export function drawLayerContent(
+/** Draws a single layer pass in canonical [0..2048] coordinate space onto ctx. */
+function drawLayerSingle(
   ctx: CanvasRenderingContext2D,
   layer: Layer,
   store: RasterBufferStore,
@@ -186,6 +192,69 @@ export function drawLayerContent(
     ctx.rotate(rotation);
     ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
     ctx.drawImage(img, -width / 2, -height / 2, width, height);
+    ctx.restore();
+  }
+}
+
+/** Draws a layer's content (plus live mirror reflections when `layer.mirror` is active) in canonical [0..2048] space. */
+export function drawLayerContent(
+  ctx: CanvasRenderingContext2D,
+  layer: Layer,
+  store: RasterBufferStore,
+  uvSpec: GarmentUVSpec
+): void {
+  drawLayerSingle(ctx, layer, store, uvSpec);
+
+  const mirror = layer.mirror;
+  if (!mirror || mirror === 'off') return;
+
+  if (layer.type === 'paint') {
+    const buf = store.get(layer.bufferKey);
+    if (buf) drawMirroredPaintBuffer(ctx, buf, uvSpec, mirror, CANVAS_SIZE);
+    return;
+  }
+
+  if (layer.type === 'fill') {
+    if (mirror === 'paired' && layer.targetPanel !== 'all') {
+      const partner = PAIRED_PANELS[layer.targetPanel];
+      if (partner && uvSpec.panels[partner]) {
+        drawLayerSingle(ctx, { ...layer, targetPanel: partner }, store, uvSpec);
+      }
+    }
+    return;
+  }
+
+  const ref = getLayerReferencePoint(layer, uvSpec);
+  if (!ref) return;
+  const xforms = resolveMirrorTransforms(uvSpec, ref.x, ref.y, mirror);
+
+  if (layer.type === 'text') {
+    // Mirror position & rotation while keeping text legible upright
+    for (const t of xforms) {
+      const tr = layer.transform;
+      const nx = t.tx + t.sx * tr.x;
+      const ny = t.ty + t.sy * tr.y;
+      const rot = (t.sx < 0) !== (t.sy < 0) ? -tr.rotation : tr.rotation;
+      drawTextLayer(ctx, {
+        ...layer,
+        transform: {
+          ...tr,
+          x: nx,
+          y: ny,
+          width: tr.width * Math.abs(t.sx),
+          height: tr.height * Math.abs(t.sy),
+          rotation: rot,
+        },
+      });
+    }
+    return;
+  }
+
+  for (const t of xforms) {
+    ctx.save();
+    ctx.translate(t.tx, t.ty);
+    ctx.scale(t.sx, t.sy);
+    drawLayerSingle(ctx, layer, store, uvSpec);
     ctx.restore();
   }
 }
@@ -554,23 +623,24 @@ export function renderLayerThumbnail(
   if (!ctx) return;
   ctx.clearRect(0, 0, s, s);
   ctx.save();
+  const baseLayer: Layer = layer.mirror ? { ...layer, mirror: 'off' } : layer;
 
-  if (layer.type === 'shape' || layer.type === 'text' || layer.type === 'svg' || layer.type === 'image') {
-    const t = layer.transform;
+  if (baseLayer.type === 'shape' || baseLayer.type === 'text' || baseLayer.type === 'svg' || baseLayer.type === 'image') {
+    const t = baseLayer.transform;
     const span = Math.max(t.width, t.height, 80) * 1.18;
     const scale = s / span;
     ctx.translate(s / 2, s / 2);
     ctx.scale(scale, scale);
     ctx.translate(-t.x, -t.y);
-    drawLayerContent(ctx, layer, store, uvSpec);
-  } else if (layer.type === 'path' && layer.nodes.length > 0) {
-    const b = getPathBounds(layer.nodes, layer.closed);
+    drawLayerSingle(ctx, baseLayer, store, uvSpec);
+  } else if (baseLayer.type === 'path' && baseLayer.nodes.length > 0) {
+    const b = getPathBounds(baseLayer.nodes, baseLayer.closed);
     const span = Math.max(b.w, b.h, 80) * 1.24;
     const scale = s / span;
     ctx.translate(s / 2, s / 2);
     ctx.scale(scale, scale);
     ctx.translate(-b.cx, -b.cy);
-    drawLayerContent(ctx, layer, store, uvSpec);
+    drawLayerSingle(ctx, baseLayer, store, uvSpec);
   } else {
     ctx.scale(s / CANVAS_SIZE, s / CANVAS_SIZE);
     drawLayerContent(ctx, layer, store, uvSpec);
@@ -633,6 +703,7 @@ export function exportLayersToSvg(
     const opacityAttr = layer.opacity < 0.999 ? ` opacity="${layer.opacity.toFixed(3)}"` : '';
     const blendAttr = layer.blendMode !== 'normal' ? ` style="mix-blend-mode:${layer.blendMode}"` : '';
 
+    let elem = '';
     if (layer.type === 'fill') {
       const panelBounds =
         layer.targetPanel === 'all'
@@ -640,7 +711,7 @@ export function exportLayersToSvg(
           : uvSpec.panels[layer.targetPanel]?.bounds;
       if (!panelBounds) continue;
       const fill = makeFillAttr(layer.id, layer.fill, panelBounds.x, panelBounds.y, panelBounds.w, panelBounds.h);
-      body.push(`<rect x="${panelBounds.x}" y="${panelBounds.y}" width="${panelBounds.w}" height="${panelBounds.h}" fill="${fill}"${opacityAttr}${blendAttr}/>`);
+      elem = `<rect x="${panelBounds.x}" y="${panelBounds.y}" width="${panelBounds.w}" height="${panelBounds.h}" fill="${fill}"${opacityAttr}${blendAttr}/>`;
     } else if (layer.type === 'path' || layer.type === 'shape') {
       const data = layer.type === 'path'
         ? { nodes: layer.nodes, closed: layer.closed }
@@ -654,7 +725,7 @@ export function exportLayersToSvg(
       const dash = layer.stroke.enabled && layer.stroke.dash.length
         ? ` stroke-dasharray="${layer.stroke.dash.join(' ')}"`
         : '';
-      body.push(`<path d="${d}" fill="${fill}"${stroke}${dash}${opacityAttr}${blendAttr}/>`);
+      elem = `<path d="${d}" fill="${fill}"${stroke}${dash}${opacityAttr}${blendAttr}/>`;
     } else if (layer.type === 'text') {
       const t = layer.transform;
       const deg = (t.rotation * 180) / Math.PI;
@@ -664,30 +735,47 @@ export function exportLayersToSvg(
         : '';
       const anchor = layer.textAlign === 'left' ? 'start' : layer.textAlign === 'right' ? 'end' : 'middle';
       const content = esc(layer.uppercase ? layer.text.toUpperCase() : layer.text);
-      body.push(
-        `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" font-family="${esc(layer.fontFamily)}, sans-serif" font-weight="${layer.fontWeight}" font-size="${layer.fontSize}" text-anchor="${anchor}" dominant-baseline="central" fill="${fill}"${stroke} transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}>${content}</text>`
-      );
+      elem = `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" font-family="${esc(layer.fontFamily)}, sans-serif" font-weight="${layer.fontWeight}" font-size="${layer.fontSize}" text-anchor="${anchor}" dominant-baseline="central" fill="${fill}"${stroke} transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}>${content}</text>`;
     } else if (layer.type === 'svg') {
       const t = layer.transform;
       const deg = (t.rotation * 180) / Math.PI;
       const markup = layer.tintEnabled ? recolorSvgMarkup(layer.markup, layer.tintColor) : layer.markup;
       const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
-      body.push(
-        `<image href="${encoded}" x="${(t.x - t.width / 2).toFixed(1)}" y="${(t.y - t.height / 2).toFixed(1)}" width="${t.width.toFixed(1)}" height="${t.height.toFixed(1)}" transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}/>`
-      );
+      elem = `<image href="${encoded}" x="${(t.x - t.width / 2).toFixed(1)}" y="${(t.y - t.height / 2).toFixed(1)}" width="${t.width.toFixed(1)}" height="${t.height.toFixed(1)}" transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}/>`;
     } else if (layer.type === 'paint') {
       const buf = store.get(layer.bufferKey);
       if (buf) {
-        body.push(
-          `<image href="${buf.toDataURL('image/png')}" x="0" y="0" width="${CANVAS_SIZE}" height="${CANVAS_SIZE}"${opacityAttr}${blendAttr}/>`
-        );
+        elem = `<image href="${buf.toDataURL('image/png')}" x="0" y="0" width="${CANVAS_SIZE}" height="${CANVAS_SIZE}"${opacityAttr}${blendAttr}/>`;
       }
     } else if (layer.type === 'image') {
       const t = layer.transform;
       const deg = (t.rotation * 180) / Math.PI;
-      body.push(
-        `<image href="${(layer as ImageLayer).src}" x="${(t.x - t.width / 2).toFixed(1)}" y="${(t.y - t.height / 2).toFixed(1)}" width="${t.width.toFixed(1)}" height="${t.height.toFixed(1)}" transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}/>`
-      );
+      elem = `<image href="${(layer as ImageLayer).src}" x="${(t.x - t.width / 2).toFixed(1)}" y="${(t.y - t.height / 2).toFixed(1)}" width="${t.width.toFixed(1)}" height="${t.height.toFixed(1)}" transform="rotate(${deg.toFixed(2)} ${t.x.toFixed(1)} ${t.y.toFixed(1)})"${opacityAttr}${blendAttr}/>`;
+    }
+
+    if (!elem) continue;
+    body.push(elem);
+
+    // Emit mirrored SVG twin(s) when layer.mirror is enabled
+    if (layer.mirror && layer.mirror !== 'off') {
+      if (layer.type === 'fill' && layer.mirror === 'paired' && layer.targetPanel !== 'all') {
+        const partner = PAIRED_PANELS[layer.targetPanel];
+        const pb = partner ? uvSpec.panels[partner]?.bounds : undefined;
+        if (pb) {
+          const fill = makeFillAttr(`${layer.id}_m`, layer.fill, pb.x, pb.y, pb.w, pb.h);
+          body.push(`<rect x="${pb.x}" y="${pb.y}" width="${pb.w}" height="${pb.h}" fill="${fill}"${opacityAttr}${blendAttr}/>`);
+        }
+      } else {
+        const ref = getLayerReferencePoint(layer, uvSpec);
+        if (ref) {
+          const xforms = resolveMirrorTransforms(uvSpec, ref.x, ref.y, layer.mirror);
+          for (const xf of xforms) {
+            body.push(
+              `<g transform="translate(${xf.tx.toFixed(2)} ${xf.ty.toFixed(2)}) scale(${xf.sx.toFixed(4)} ${xf.sy.toFixed(4)})">${elem}</g>`
+            );
+          }
+        }
+      }
     }
   }
 

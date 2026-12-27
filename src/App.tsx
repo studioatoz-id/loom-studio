@@ -17,6 +17,8 @@ import { parseSvgToPathLayers } from './data/svgLibrary';
 import type { SvgLibraryItem } from './data/svgLibrary';
 import { shapeToBezierNodes } from './editor/bezier';
 import { RasterBufferStore, stampBrushStroke } from './editor/brush';
+import { bakeMirroredLayer, createMirroredCloneLayer } from './editor/mirror';
+import type { ClientGPUInfo } from './three/gpuAccelerator';
 import {
   compositeLayerStack,
   drawLayerContent,
@@ -40,6 +42,7 @@ import type {
   ImageLayer,
   Layer,
   LayoutMode,
+  MirrorMode,
   PaintLayer,
   PanelId,
   PathLayer,
@@ -136,7 +139,22 @@ export function App() {
       wind: 1.4,
       gravity: 9.81,
     },
+    mirrorEditMode: 'off',
+    gpuMode: 'auto',
+    smoothRigging: true,
+    showSkeleton: false,
+    motionPrompt: '',
   });
+  const [gpuInfo, setGpuInfo] = useState<ClientGPUInfo | null>(null);
+  const [liveFps, setLiveFps] = useState(0);
+  const [motionProgress, setMotionProgress] = useState({
+    current: 0,
+    duration: 1,
+    normalized: 0,
+    activeStageLabel: null as string | null,
+  });
+  const [activeBackends, setActiveBackends] = useState({ top: 'xpbd-cpu', bottom: 'xpbd-cpu' });
+  const lastMirrorModeRef = useRef<MirrorMode>('panel-x');
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 900px)');
@@ -413,9 +431,155 @@ export function App() {
       } else if (patch.bottomGarment) {
         next.showFullKit = true;
       }
+      if (patch.mirrorEditMode && patch.mirrorEditMode !== 'off') {
+        lastMirrorModeRef.current = patch.mirrorEditMode;
+      }
       return next;
     });
+    if (patch.mirrorEditMode !== undefined) {
+      const symOn = patch.mirrorEditMode !== 'off';
+      setBrush((b) => (b.symmetryX === symOn ? b : { ...b, symmetryX: symOn }));
+    }
   }, []);
+
+  const handleToggleLayerMirror = useCallback(
+    (id: string) => {
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const layer = curLayers.find((l) => l.id === id);
+      if (!layer) return;
+      const fallbackMode =
+        sceneRef.current.mirrorEditMode !== 'off'
+          ? sceneRef.current.mirrorEditMode
+          : lastMirrorModeRef.current !== 'off'
+          ? lastMirrorModeRef.current
+          : 'panel-x';
+      const nextMode: MirrorMode = layer.mirror && layer.mirror !== 'off' ? 'off' : fallbackMode;
+      const buffers: string[] = [];
+      if (layer.type === 'paint') buffers.push(layer.bufferKey);
+      const snapMap = new Map<string, HTMLCanvasElement>();
+      for (const k of buffers) {
+        const sn = storeRef.current.snapshotBuffer(k);
+        if (sn) snapMap.set(k, sn);
+      }
+      if (isBottom) {
+        bottomHistoryRef.current.push({
+          layers: bottomLayersRef.current,
+          baseColor: sceneRef.current.bottomBaseColor,
+          buffers: snapMap,
+        });
+      } else {
+        historyRef.current.push({
+          layers: layersRef.current,
+          baseColor: sceneRef.current.baseColor,
+          buffers: snapMap,
+        });
+      }
+      setHistoryTick((t) => t + 1);
+      setTarget((prev) => prev.map((l) => (l.id === id ? ({ ...l, mirror: nextMode } as Layer) : l)));
+      showToast(nextMode === 'off' ? 'Layer mirror disabled' : `Layer mirror: ${nextMode}`);
+    },
+    [showToast]
+  );
+
+  const handleMirrorCloneLayer = useCallback(
+    (id: string) => {
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const curUv = isBottom ? bottomUvSpecRef.current : topUvSpecRef.current;
+      const layer = curLayers.find((l) => l.id === id);
+      if (!layer) return;
+      const mode: MirrorMode =
+        layer.mirror && layer.mirror !== 'off'
+          ? layer.mirror
+          : sceneRef.current.mirrorEditMode !== 'off'
+          ? sceneRef.current.mirrorEditMode
+          : lastMirrorModeRef.current !== 'off'
+          ? lastMirrorModeRef.current
+          : 'panel-x';
+      const clone = createMirroredCloneLayer(layer, curUv, storeRef.current, mode);
+      if (!clone) {
+        showToast('No paired panel or mirror target for this layer');
+        return;
+      }
+      if (isBottom) {
+        bottomHistoryRef.current.push({ layers: bottomLayersRef.current, baseColor: sceneRef.current.bottomBaseColor });
+      } else {
+        historyRef.current.push({ layers: layersRef.current, baseColor: sceneRef.current.baseColor });
+      }
+      setHistoryTick((t) => t + 1);
+      setTarget((prev) => {
+        const idx = prev.findIndex((l) => l.id === id);
+        const next = [...prev];
+        next.splice(idx + 1, 0, clone);
+        return next;
+      });
+      setSel(clone.id);
+      showToast(`Created mirror clone (${mode})`);
+    },
+    [showToast]
+  );
+
+  const handleBakeLayerMirror = useCallback(
+    (id: string) => {
+      const isBottom = activeSlotRef.current === 'bottom';
+      const curLayers = isBottom ? bottomLayersRef.current : layersRef.current;
+      const setTarget = isBottom ? setBottomLayers : setLayers;
+      const setSel = isBottom ? setSelectedBottomLayerId : setSelectedLayerId;
+      const curUv = isBottom ? bottomUvSpecRef.current : topUvSpecRef.current;
+      const layer = curLayers.find((l) => l.id === id);
+      if (!layer || !layer.mirror || layer.mirror === 'off') return;
+      const snapMap = new Map<string, HTMLCanvasElement>();
+      if (layer.type === 'paint') {
+        const sn = storeRef.current.snapshotBuffer(layer.bufferKey);
+        if (sn) snapMap.set(layer.bufferKey, sn);
+      }
+      if (isBottom) {
+        bottomHistoryRef.current.push({
+          layers: bottomLayersRef.current,
+          baseColor: sceneRef.current.bottomBaseColor,
+          buffers: snapMap,
+        });
+      } else {
+        historyRef.current.push({
+          layers: layersRef.current,
+          baseColor: sceneRef.current.baseColor,
+          buffers: snapMap,
+        });
+      }
+      const baked = bakeMirroredLayer(layer, curUv, storeRef.current);
+      setTarget((prev) => {
+        const idx = prev.findIndex((l) => l.id === id);
+        if (idx < 0) return prev;
+        const next = [...prev];
+        next.splice(idx, 1, ...baked);
+        return next;
+      });
+      setSel(baked[baked.length - 1]?.id ?? id);
+      setHistoryTick((t) => t + 1);
+      showToast(`Baked mirror into ${baked.length} editable layer${baked.length === 1 ? '' : 's'}`);
+    },
+    [showToast]
+  );
+
+  const handleRunMotionPrompt = useCallback(
+    (prompt: string) => {
+      const res = viewport3DRef.current?.runDirectedPrompt(prompt);
+      if (!res) return;
+      setScene((s) => ({
+        ...s,
+        pose: 'directed',
+        motionPlaying: true,
+        motionPrompt: prompt,
+        clothSim: res.suggestedWind ? { ...s.clothSim, wind: res.suggestedWind } : s.clothSim,
+      }));
+      showToast(`Directed: ${res.summary}`);
+    },
+    [showToast]
+  );
 
   const handleSwitchSlot = useCallback(
     (slot: GarmentSlot) => {
@@ -803,12 +967,13 @@ export function App() {
       }
 
       const layer = curLayers.find((l) => l.id === targetLayerId);
+      const mirrorMode = sceneRef.current.mirrorEditMode;
       if (editingMask && slot === activeSlotRef.current && layer?.mask?.enabled) {
         const buf = storeRef.current.getOrCreate(layer.mask.bufferKey);
-        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: true, uvSpec: curUv });
+        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: true, uvSpec: curUv, mirrorMode });
       } else if (layer?.type === 'paint') {
         const buf = storeRef.current.getOrCreate(layer.bufferKey);
-        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: false, uvSpec: curUv });
+        stampBrushStroke(buf, { x0, y0, x1, y1, brush, isEraser, isMaskTarget: false, uvSpec: curUv, mirrorMode });
       }
       scheduleCompositeForSlot(slot);
     },
@@ -950,6 +1115,7 @@ export function App() {
         clipToBelow: false,
         finish: { ...SURFACE_FINISH_PRESETS[item.category === 'Crests' ? 'metallic-foil' : 'screen-print'] },
         mask: null,
+        mirror: sceneRef.current.mirrorEditMode !== 'off' ? sceneRef.current.mirrorEditMode : undefined,
         markup: item.markup,
         tintEnabled: false,
         tintColor: fgColor,
@@ -984,6 +1150,7 @@ export function App() {
               clipToBelow: false,
               finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
               mask: null,
+              mirror: sceneRef.current.mirrorEditMode !== 'off' ? sceneRef.current.mirrorEditMode : undefined,
               markup,
               tintEnabled: false,
               tintColor: fgColor,
@@ -1015,6 +1182,7 @@ export function App() {
                 clipToBelow: false,
                 finish: { ...SURFACE_FINISH_PRESETS['screen-print'] },
                 mask: null,
+                mirror: sceneRef.current.mirrorEditMode !== 'off' ? sceneRef.current.mirrorEditMode : undefined,
                 src,
                 naturalWidth: img.naturalWidth,
                 naturalHeight: img.naturalHeight,
@@ -1167,6 +1335,11 @@ export function App() {
           bottomBaseColor: loadedBottomColor,
           mannequinModel: proj.scene.mannequinModel ?? 'mint',
           clothSim: proj.scene.clothSim ?? prev.clothSim,
+          mirrorEditMode: proj.scene.mirrorEditMode ?? 'off',
+          gpuMode: proj.scene.gpuMode ?? 'auto',
+          smoothRigging: proj.scene.smoothRigging ?? true,
+          showSkeleton: proj.scene.showSkeleton ?? false,
+          motionPrompt: proj.scene.motionPrompt ?? '',
         }));
         setLayers(proj.layers);
         setSelectedLayerId(proj.layers[proj.layers.length - 1]?.id ?? null);
@@ -1213,7 +1386,16 @@ export function App() {
       else if (key === 't') setTool('text');
       else if (key === 'i') setTool('eyedropper');
       else if (key === 'h') setTool('hand');
-      else if (key === 'x') {
+      else if (key === 'm') {
+        const next: MirrorMode =
+          sceneRef.current.mirrorEditMode === 'off'
+            ? lastMirrorModeRef.current !== 'off'
+              ? lastMirrorModeRef.current
+              : 'panel-x'
+            : 'off';
+        handleUpdateScene({ mirrorEditMode: next });
+        showToast(next === 'off' ? 'Mirror Edit OFF' : `Mirror Edit: ${next}`);
+      } else if (key === 'x') {
         setFgColor(bgColor);
         setBgColor(fgColor);
       } else if (key === '[') setBrush((b) => ({ ...b, size: Math.max(4, b.size - 8) }));
@@ -1224,7 +1406,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSelectedLayerId, bgColor, fgColor, handleDeleteLayer, handleRedo, handleUndo, tool]);
+  }, [activeSelectedLayerId, bgColor, fgColor, handleDeleteLayer, handleRedo, handleUndo, handleUpdateScene, showToast, tool]);
 
   // Split Divider Drag
   useEffect(() => {
@@ -1345,6 +1527,12 @@ export function App() {
               onPaint3DStroke={handlePaint3DStroke}
               onTriggerMotionUpload={() => motionInputRef.current?.click()}
               onNotify={showToast}
+              onGpuInfo={setGpuInfo}
+              onTelemetry={({ fps, progress, backends }) => {
+                setLiveFps(fps);
+                setMotionProgress(progress);
+                setActiveBackends(backends);
+              }}
             />
           </div>
 
@@ -1441,6 +1629,7 @@ export function App() {
                   textureVersion={activeTextureVersion}
                   activeSlot={activeSlot}
                   hasBottom={hasBottom}
+                  mirrorEditMode={scene.mirrorEditMode}
                   onSwitchSlot={handleSwitchSlot}
                   onSelectLayer={(id, editMask = false) => {
                     if (activeSlot === 'bottom') setSelectedBottomLayerId(id);
@@ -1453,6 +1642,8 @@ export function App() {
                   onToggleMask={handleToggleMask}
                   onInvertMask={handleInvertMask}
                   onDeleteMask={handleDeleteMask}
+                  onToggleLayerMirror={handleToggleLayerMirror}
+                  onMirrorCloneLayer={handleMirrorCloneLayer}
                   onDuplicateLayer={handleDuplicateLayer}
                   onDeleteLayer={handleDeleteLayer}
                   onMergeDown={handleMergeDown}
@@ -1466,6 +1657,10 @@ export function App() {
                     layer={selectedLayer}
                     selectedNodeId={selectedNodeId}
                     uvSpec={uvSpec}
+                    mirrorEditMode={scene.mirrorEditMode}
+                    onUpdateMirrorEditMode={(mode) => handleUpdateScene({ mirrorEditMode: mode })}
+                    onMirrorCloneLayer={handleMirrorCloneLayer}
+                    onBakeLayerMirror={handleBakeLayerMirror}
                     onUpdateBrush={(p) => setBrush((b) => ({ ...b, ...p }))}
                     onUpdateLayer={updateLayer}
                     onConvertShapeToPath={handleConvertShapeToPath}
@@ -1496,6 +1691,10 @@ export function App() {
                   layer={selectedLayer}
                   selectedNodeId={selectedNodeId}
                   uvSpec={uvSpec}
+                  mirrorEditMode={scene.mirrorEditMode}
+                  onUpdateMirrorEditMode={(mode) => handleUpdateScene({ mirrorEditMode: mode })}
+                  onMirrorCloneLayer={handleMirrorCloneLayer}
+                  onBakeLayerMirror={handleBakeLayerMirror}
                   onUpdateBrush={(p) => setBrush((b) => ({ ...b, ...p }))}
                   onUpdateLayer={updateLayer}
                   onConvertShapeToPath={handleConvertShapeToPath}
@@ -1518,7 +1717,13 @@ export function App() {
             {effectiveInspectorTab === 'scene' && (
               <ScenePanel
                 scene={scene}
+                gpuInfo={gpuInfo}
+                liveFps={liveFps}
+                motionProgress={motionProgress}
+                activeBackends={activeBackends}
                 onUpdateScene={handleUpdateScene}
+                onRunMotionPrompt={handleRunMotionPrompt}
+                onScrubMotion={(norm) => viewport3DRef.current?.scrubMotion(norm)}
                 onSwitchSlot={handleSwitchSlot}
                 onEditBottomIn2D={() => {
                   handleSwitchSlot('bottom');
@@ -1627,7 +1832,7 @@ export function App() {
       <input
         ref={motionInputRef}
         type="file"
-        accept=".fbx,.glb,.gltf"
+        accept=".fbx,.glb,.gltf,.bvh"
         style={{ display: 'none' }}
         onChange={(e) => {
           if (e.target.files?.[0]) {

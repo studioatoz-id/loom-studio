@@ -10,6 +10,9 @@ interface BridgeOptions {
   capsules: BoneFittedCapsule[];
   initialPinTargets: Float32Array;
   initialSpringTargets: Float32Array;
+  label?: string;
+  bodyContactRadius?: number;
+  clothContactRadius?: number;
 }
 
 /**
@@ -67,10 +70,10 @@ export class NeDOWebGPUBackend {
         selfContact: true,
         refreshMode: 'dat-exact',
         analyticSurfaceContact: true,
-        queryRadius: 0.014,
-        clothContactRadius: 0.0025,
+        queryRadius: Math.max(0.014, (opts.bodyContactRadius ?? 0.006) * 2.1),
+        clothContactRadius: opts.clothContactRadius ?? 0.0025,
         clothContactStiffness: 400,
-        bodyContactRadius: 0.006,
+        bodyContactRadius: opts.bodyContactRadius ?? 0.006,
         bodyContactStiffness: 1600,
         frictionEps: 0.015,
         filterRings: 1,
@@ -104,7 +107,7 @@ export class NeDOWebGPUBackend {
       triangles: opts.simTris,
       pinnedVertices: opts.pinnedIndices,
       solverGroup: 0,
-      label: 'loom_jersey',
+      label: opts.label ?? 'loom_jersey',
       material: {
         density: 0.16,
         triKe: 24,
@@ -114,7 +117,7 @@ export class NeDOWebGPUBackend {
         clothFriction: 0.22,
         dampingRate: 0.35,
         strainDamping: 0.0022,
-        contactRadius: 0.006,
+        contactRadius: opts.bodyContactRadius ?? 0.006,
       },
     });
     instance.clothBody = clothBody;

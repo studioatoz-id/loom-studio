@@ -69,7 +69,7 @@ export const BOTTOM_METRICS: Record<Exclude<BottomGarmentType, 'none'>, BottomGa
     waistEase: 0.004,
     pelvisEase: 0.006,
     thighEase: 0.012,
-    kneeEase: 0.015,
+    kneeEase: 0.018,
     calfEase: 0.017,
     hemMinR: 0.058,
     hemCuffHeight: 0.014,

@@ -30,7 +30,24 @@ export type ChannelView = 'material' | 'color' | 'roughness' | 'metallic' | 'bum
 export type MannequinMode = 'matte-white' | 'graphite' | 'ghost';
 export type MannequinModel = 'mint' | 'procedural';
 export type ClothSolverMode = 'nedo-iter' | 'nedo-webgpu';
-export type MotionPoseId = 'hero' | 'run' | 'sprint' | 'walk' | 'kick' | 'victory' | 'idle' | 'a-pose' | 'custom';
+export type MirrorMode = 'off' | 'panel-x' | 'panel-y' | 'panel-xy' | 'paired' | 'canvas-x';
+export type GpuComputeMode = 'auto' | 'gpu-boost' | 'cpu-eco';
+export type MotionPoseId =
+  | 'a-pose'
+  | 'hero'
+  | 'idle'
+  | 'walk'
+  | 'walk-to-jog'
+  | 'run'
+  | 'sprint'
+  | 'catwalk'
+  | 'jump-land'
+  | 'kick'
+  | 'roundhouse'
+  | 'hero-guard'
+  | 'victory'
+  | 'directed'
+  | 'custom';
 
 export interface ClothSimSettings {
   enabled: boolean;
@@ -172,6 +189,7 @@ export interface BaseLayer {
   clipToBelow: boolean;
   finish: SurfaceFinish;
   mask: LayerMask | null;
+  mirror?: MirrorMode;
 }
 
 export interface FillLayer extends BaseLayer {
@@ -314,6 +332,11 @@ export interface SceneSettings {
   motionSpeed: number;
   customMotionName: string | null;
   clothSim: ClothSimSettings;
+  mirrorEditMode: MirrorMode;
+  gpuMode: GpuComputeMode;
+  smoothRigging: boolean;
+  showSkeleton: boolean;
+  motionPrompt: string;
 }
 
 export interface ProjectFile {

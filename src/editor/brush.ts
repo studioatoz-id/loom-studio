@@ -1,6 +1,6 @@
 import { CANVAS_SIZE, RASTER_BUFFER_SIZE } from '../types/studio';
-import type { BrushSettings, GarmentUVSpec } from '../types/studio';
-import { mirrorXInPanel } from '../data/uvSpecs';
+import type { BrushSettings, GarmentUVSpec, MirrorMode } from '../types/studio';
+import { mirrorPoints } from './mirror';
 
 /**
  * Manages offscreen raster canvases for Paint Layers and non-destructive Layer Masks.
@@ -110,6 +110,7 @@ export interface StrokeDabParams {
   isEraser: boolean;
   isMaskTarget: boolean;
   uvSpec: GarmentUVSpec;
+  mirrorMode?: MirrorMode;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -149,9 +150,9 @@ function stampSingleDab(
   ctx.restore();
 }
 
-/** Stamps a smooth interpolated stroke segment into a raster buffer (with optional panel symmetry X). */
+/** Stamps a smooth interpolated stroke segment into a raster buffer (with optional mirror mode / panel symmetry). */
 export function stampBrushStroke(canvas: HTMLCanvasElement, params: StrokeDabParams): void {
-  const { x0, y0, x1, y1, brush, isEraser, isMaskTarget, uvSpec } = params;
+  const { x0, y0, x1, y1, brush, isEraser, isMaskTarget, uvSpec, mirrorMode } = params;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -171,6 +172,8 @@ export function stampBrushStroke(canvas: HTMLCanvasElement, params: StrokeDabPar
   }
   const [r, g, b] = hexToRgb(colorHex);
   const dabAlpha = Math.max(0.02, Math.min(1, brush.opacity * brush.flow));
+  const effectiveMode: MirrorMode =
+    mirrorMode && mirrorMode !== 'off' ? mirrorMode : brush.symmetryX ? 'panel-x' : 'off';
 
   for (let i = 0; i <= count; i++) {
     const t = count === 0 ? 1 : i / count;
@@ -185,10 +188,12 @@ export function stampBrushStroke(canvas: HTMLCanvasElement, params: StrokeDabPar
 
     stampSingleDab(ctx, cx * scale, cy * scale, radius, r, g, b, dabAlpha, brush.hardness, eraseMode);
 
-    if (brush.symmetryX) {
-      const mx = mirrorXInPanel(uvSpec, cx, cy);
-      if (mx !== null && Math.abs(mx - cx) > 0.5) {
-        stampSingleDab(ctx, mx * scale, cy * scale, radius, r, g, b, dabAlpha, brush.hardness, eraseMode);
+    if (effectiveMode !== 'off') {
+      const pts = mirrorPoints(uvSpec, cx, cy, effectiveMode);
+      for (const mp of pts) {
+        if (Math.hypot(mp.x - cx, mp.y - cy) > 0.5) {
+          stampSingleDab(ctx, mp.x * scale, mp.y * scale, radius, r, g, b, dabAlpha, brush.hardness, eraseMode);
+        }
       }
     }
   }
