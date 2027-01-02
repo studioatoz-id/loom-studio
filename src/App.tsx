@@ -1,15 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Layers as LayersIcon, Sliders, SlidersHorizontal, Square } from 'lucide-react';
+import { Box, Layers as LayersIcon, Scissors, Sliders, SlidersHorizontal, Square } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { Viewport3D } from './components/Viewport3D';
 import type { Viewport3DHandle } from './components/Viewport3D';
 import { Canvas2D } from './components/Canvas2D';
+import { PatternTable2D } from './components/PatternTable2D';
+import { InspectorDetails } from './components/InspectorDetails';
 import { LayersPanel } from './components/LayersPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { ScenePanel } from './components/ScenePanel';
 import { AssetsModal } from './components/AssetsModal';
 import { ExportModal } from './components/ExportModal';
+import { buildGarmentPattern } from './editor/patternEngine';
+import { exportPatternToDXF, exportPatternToOBJ, exportPatternToPDF } from './editor/patternExport';
+import { LIVEDRAPE_FABRICS, fabricToClothSettings } from './types/pattern';
+import type {
+  AppTheme,
+  FabricCustomState,
+  PatternSelection,
+  PatternUnit,
+  SewingPatternDoc,
+  SimMeshDensity,
+  SimStatus,
+  Workspace2DMode,
+} from './types/pattern';
 import { getGarmentUVSpec } from './data/uvSpecs';
 import { getBottomUVSpec } from './data/bottomSpecs';
 import { buildDefaultBottomLayers, STUDIO_PRESETS } from './data/presets';
@@ -82,13 +97,35 @@ const DEFAULT_PRESET = STUDIO_PRESETS[0];
 const DEFAULT_BOTTOM = DEFAULT_PRESET.bottomGarment ?? 'athletic-shorts';
 const DEFAULT_BOTTOM_COLOR = DEFAULT_PRESET.bottomBaseColor ?? '#132038';
 
-type MobileTab = '3d' | '2d' | 'layers' | 'props' | 'scene';
+type MobileTab = '3d' | '2d' | 'details' | 'layers' | 'props' | 'scene';
 
 export function App() {
   const [projectName, setProjectName] = useState('Midnight Club Kit');
   const [layout, setLayout] = useState<LayoutMode>('split');
   const [splitRatio, setSplitRatio] = useState(0.5);
-  const [inspectorTab, setInspectorTab] = useState<'layers' | 'props' | 'scene'>('layers');
+  const [inspectorTab, setInspectorTab] = useState<'details' | 'layers' | 'props' | 'scene'>('details');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [theme, setTheme] = useState<AppTheme>('light');
+  const [unit, setUnit] = useState<PatternUnit>('mm');
+  const [workspace2DMode, setWorkspace2DMode] = useState<Workspace2DMode>('pattern');
+  const [meshDensity, setMeshDensity] = useState<SimMeshDensity>('standard');
+  const [simStatus, setSimStatus] = useState<SimStatus>('settled');
+  const [patternSelection, setPatternSelection] = useState<PatternSelection>({ kind: 'none' });
+  const [fabricState, setFabricState] = useState<FabricCustomState>(() => {
+    const def = LIVEDRAPE_FABRICS[0];
+    return {
+      presetId: def.id,
+      weightGsm: def.weightGsm,
+      stretch: def.stretch,
+      stiffness: def.stiffness,
+      grip: def.grip,
+      thicknessMm: def.thicknessMm,
+      roughness: def.roughness,
+      metalness: def.metalness,
+      opacity: def.opacity,
+      color: DEFAULT_PRESET.baseColor,
+    };
+  });
   const [mobileTab, setMobileTab] = useState<MobileTab>('3d');
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)').matches : false
@@ -1297,6 +1334,93 @@ export function App() {
     showToast('Exporting 3D GLB model…');
   }, [projectName, showToast]);
 
+  const resolvedTheme: 'light' | 'dark' = useMemo(() => {
+    if (theme === 'auto') {
+      return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+    }
+    return theme;
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-look', resolvedTheme);
+  }, [resolvedTheme]);
+
+  const [patternDoc, setPatternDoc] = useState<SewingPatternDoc>(() =>
+    buildGarmentPattern(DEFAULT_PRESET.garment, DEFAULT_PRESET.collar, 'neutral', DEFAULT_BOTTOM, 'jersey')
+  );
+
+  useEffect(() => {
+    setPatternDoc(
+      buildGarmentPattern(scene.garment, scene.collar, scene.bodyType, scene.bottomGarment, fabricState.presetId)
+    );
+    setPatternSelection({ kind: 'none' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene.garment, scene.collar, scene.bodyType, scene.bottomGarment]);
+
+  const handleChangeFabricState = useCallback(
+    (next: FabricCustomState) => {
+      setFabricState(next);
+      setScene((prev) => ({
+        ...prev,
+        clothSim: fabricToClothSettings(next, prev.clothSim, meshDensity),
+      }));
+    },
+    [meshDensity]
+  );
+
+  const handleChangeMeshDensity = useCallback(
+    (d: SimMeshDensity) => {
+      setMeshDensity(d);
+      setScene((prev) => ({
+        ...prev,
+        clothSim: fabricToClothSettings(fabricState, prev.clothSim, d),
+      }));
+      showToast(`Simulation mesh: ${d === 'fast' ? 'Fast (20mm)' : d === 'fine' ? 'Fine (10mm)' : 'Standard (14mm)'}`);
+    },
+    [fabricState, showToast]
+  );
+
+  const handleToggleSim = useCallback(() => {
+    setScene((prev) => {
+      const nextEnabled = !prev.clothSim.enabled;
+      setSimStatus(nextEnabled ? 'simulating' : 'paused');
+      if (nextEnabled) {
+        window.setTimeout(() => setSimStatus('settled'), 1800);
+      }
+      return { ...prev, clothSim: { ...prev.clothSim, enabled: nextEnabled } };
+    });
+  }, []);
+
+  const handleResetUnsewn = useCallback(() => {
+    setSimStatus('simulating');
+    viewport3DRef.current?.triggerUnsewnDrape();
+    showToast('Reset pieces & draping seams onto body…');
+    window.setTimeout(() => setSimStatus('settled'), 2400);
+  }, [showToast]);
+
+  const handleExportDXF = useCallback(() => {
+    const dxf = exportPatternToDXF(patternDoc);
+    downloadBlob(new Blob([dxf], { type: 'application/dxf' }), `${projectName.toLowerCase().replace(/\s+/g, '-')}.dxf`);
+    showToast('Exported AAMA DXF pattern (mm)');
+  }, [patternDoc, projectName, showToast]);
+
+  const handleExportPDF = useCallback(
+    (format: 'sheet' | 'a4' | 'letter') => {
+      const blob = exportPatternToPDF(patternDoc, projectName, format);
+      downloadBlob(blob, `${projectName.toLowerCase().replace(/\s+/g, '-')}-${format}.pdf`);
+      showToast(`Exported true-size PDF (${format})`);
+    },
+    [patternDoc, projectName, showToast]
+  );
+
+  const handleExportOBJ = useCallback(() => {
+    const obj = exportPatternToOBJ(patternDoc);
+    downloadBlob(new Blob([obj], { type: 'text/plain' }), `${projectName.toLowerCase().replace(/\s+/g, '-')}.obj`);
+    showToast('Exported pattern OBJ (metres)');
+  }, [patternDoc, projectName, showToast]);
+
   const handleSaveProjectJson = useCallback(() => {
     const keys: string[] = [];
     for (const l of [...layers, ...bottomLayers]) {
@@ -1434,16 +1558,18 @@ export function App() {
 
   const show3D = isMobile ? mobileTab === '3d' : layout !== '2d';
   const show2D = isMobile ? mobileTab === '2d' : layout !== '3d';
-  const showInspector = isMobile ? mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene' : true;
+  const showInspector = isMobile
+    ? mobileTab === 'details' || mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene'
+    : inspectorOpen;
   const effectiveInspectorTab = isMobile
-    ? mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene'
+    ? mobileTab === 'details' || mobileTab === 'layers' || mobileTab === 'props' || mobileTab === 'scene'
       ? mobileTab
       : inspectorTab
     : inspectorTab;
 
   const handleMobileTab = (tab: MobileTab) => {
     setMobileTab(tab);
-    if (tab === 'layers' || tab === 'props' || tab === 'scene') {
+    if (tab === 'details' || tab === 'layers' || tab === 'props' || tab === 'scene') {
       setInspectorTab(tab);
     }
   };
@@ -1474,44 +1600,161 @@ export function App() {
         garment={scene.garment}
         canUndo={activeHistoryRef.current.canUndo()}
         canRedo={activeHistoryRef.current.canRedo()}
+        simRunning={scene.clothSim.enabled}
+        meshDensity={meshDensity}
+        theme={theme}
+        unit={unit}
+        inspectorOpen={inspectorOpen}
+        is3DPaused={is3DPaused}
         onChangeName={setProjectName}
         onChangeLayout={setLayout}
         onChangeGarment={(g: GarmentType) => handleUpdateScene({ garment: g })}
         onLoadPreset={handleLoadPreset}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        onToggleSim={handleToggleSim}
+        onChangeMeshDensity={handleChangeMeshDensity}
+        onResetUnsewn={handleResetUnsewn}
+        onChangeTheme={setTheme}
+        onChangeUnit={setUnit}
+        onToggleInspector={() => setInspectorOpen((v) => !v)}
         onOpenProject={() => projectInputRef.current?.click()}
+        onSaveProject={handleSaveProjectJson}
         onOpenExport={() => setShowExport(true)}
       />
 
       <main className="studio-workspace">
-        <ToolRail
-          activeTool={tool}
-          fgColor={fgColor}
-          bgColor={bgColor}
-          mobileHidden={isMobile && mobileTab !== '2d'}
-          onSelectTool={(t) => {
-            setTool(t);
-            if (!isMobile && (t === 'brush' || t === 'eraser')) setInspectorTab('layers');
-          }}
-          onChangeFg={setFgColor}
-          onChangeBg={setBgColor}
-          onSwapColors={() => {
-            setFgColor(bgColor);
-            setBgColor(fgColor);
-          }}
-          onOpenSvgLibrary={() => setShowAssets(true)}
-          onTriggerUpload={() => fileInputRef.current?.click()}
-        />
+        {workspace2DMode === 'artwork' && show2D && (
+          <ToolRail
+            activeTool={tool}
+            fgColor={fgColor}
+            bgColor={bgColor}
+            mobileHidden={isMobile && mobileTab !== '2d'}
+            onSelectTool={(t) => {
+              setTool(t);
+              if (!isMobile && (t === 'brush' || t === 'eraser')) setInspectorTab('layers');
+            }}
+            onChangeFg={setFgColor}
+            onChangeBg={setBgColor}
+            onSwapColors={() => {
+              setFgColor(bgColor);
+              setBgColor(fgColor);
+            }}
+            onOpenSvgLibrary={() => setShowAssets(true)}
+            onTriggerUpload={() => fileInputRef.current?.click()}
+          />
+        )}
 
         <div
           ref={workAreaRef}
           className="viewports-area"
           style={{ display: show3D || show2D ? 'flex' : 'none' }}
         >
+          {/* LEFT: 2D Pattern & Sewing Table (or Artwork Layer Editor) — exact LiveDrape split order */}
+          {show2D && (
+            <div
+              className="ld-pane-2d"
+              style={{
+                flex: !isMobile && layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%',
+                display: 'flex',
+                flexDirection: 'column',
+                minWidth: 0,
+                minHeight: 0,
+                position: 'relative',
+              }}
+            >
+              {/* Floating mode switcher between Pattern CAD & Artwork Layers */}
+              <div className="ld-2d-mode-pill">
+                <button
+                  id="btn-2d-mode-pattern"
+                  className={workspace2DMode === 'pattern' ? 'on' : ''}
+                  onClick={() => setWorkspace2DMode('pattern')}
+                >
+                  <Scissors size={12} /> Pattern &amp; Sew
+                </button>
+                <button
+                  id="btn-2d-mode-artwork"
+                  className={workspace2DMode === 'artwork' ? 'on' : ''}
+                  onClick={() => setWorkspace2DMode('artwork')}
+                >
+                  <LayersIcon size={12} /> Artwork &amp; Layers
+                </button>
+              </div>
+
+              {workspace2DMode === 'pattern' ? (
+                <PatternTable2D
+                  doc={patternDoc}
+                  selection={patternSelection}
+                  bodyType={scene.bodyType}
+                  unit={unit}
+                  fabricColor={fabricState.color}
+                  onSelect={(sel) => {
+                    setPatternSelection(sel);
+                    if (!isMobile && sel.kind !== 'none') setInspectorTab('details');
+                  }}
+                  onUpdateDoc={setPatternDoc}
+                  onNotify={showToast}
+                />
+              ) : (
+                <Canvas2D
+                  layers={activeLayers}
+                  selectedLayerId={activeSelectedLayerId}
+                  editingMask={editingMask}
+                  tool={tool}
+                  brush={brush}
+                  foregroundColor={fgColor}
+                  scene={scene}
+                  uvSpec={uvSpec}
+                  store={storeRef.current}
+                  textureTargets={activeTargets}
+                  textureVersion={activeTextureVersion}
+                  selectedNodeId={selectedNodeId}
+                  activeSlot={activeSlot}
+                  hasBottom={hasBottom}
+                  onSwitchSlot={handleSwitchSlot}
+                  isMobile={isMobile}
+                  is3DPaused={is3DPaused}
+                  onSelectLayer={(id) => {
+                    if (activeSlot === 'bottom') setSelectedBottomLayerId(id);
+                    else setSelectedLayerId(id);
+                    setEditingMask(false);
+                  }}
+                  onSelectNode={setSelectedNodeId}
+                  onUpdateLayer={updateLayer}
+                  onCreateLayer={createLayer}
+                  onBrushStroke={handleBrushStroke}
+                  onSampleColor={(hex) => {
+                    setFgColor(hex);
+                    setTool('brush');
+                    showToast(`Sampled ${hex}`);
+                  }}
+                  onUpdateScene={handleUpdateScene}
+                  onDropFiles={handleFilesImport}
+                  onCursorMove={(x, y, panel) => {
+                    if (!isMobile) setCursorInfo({ x: Math.round(x), y: Math.round(y), panel });
+                  }}
+                  onBeginHistoryBatch={() => pushHistory()}
+                />
+              )}
+            </div>
+          )}
+
+          {!isMobile && layout === 'split' && (
+            <div
+              className="split-handle"
+              onMouseDown={() => {
+                splitDragRef.current = true;
+              }}
+              title="Drag to resize Pattern & 3D panes"
+            >
+              <span className="split-grip" />
+            </div>
+          )}
+
+          {/* RIGHT: 3D Draping & Mockup Viewport */}
           <div
             style={{
-              flex: !isMobile && layout === 'split' ? `0 0 ${splitRatio * 100}%` : '1 1 100%',
+              flex: !isMobile && layout === 'split' ? '1 1 0%' : '1 1 100%',
               display: show3D ? 'flex' : 'none',
               minWidth: 0,
               minHeight: 0,
@@ -1524,6 +1767,8 @@ export function App() {
               textureVersion={textureVersion}
               bottomTextureTargets={bottomTargetsRef.current}
               bottomTextureVersion={bottomTextureVersion}
+              resolvedTheme={resolvedTheme}
+              simStatus={simStatus}
               paused={is3DPaused}
               onUpdateScene={handleUpdateScene}
               onPaint3DStroke={handlePaint3DStroke}
@@ -1537,66 +1782,19 @@ export function App() {
               }}
             />
           </div>
-
-          {!isMobile && layout === 'split' && (
-            <div
-              className="split-handle"
-              onMouseDown={() => {
-                splitDragRef.current = true;
-              }}
-              title="Drag to resize 3D / 2D viewports"
-            />
-          )}
-
-          {show2D && (
-            <div style={{ flex: isMobile ? '1 1 100%' : '1 1 0%', display: 'flex', minWidth: 0, minHeight: 0 }}>
-              <Canvas2D
-                layers={activeLayers}
-                selectedLayerId={activeSelectedLayerId}
-                editingMask={editingMask}
-                tool={tool}
-                brush={brush}
-                foregroundColor={fgColor}
-                scene={scene}
-                uvSpec={uvSpec}
-                store={storeRef.current}
-                textureTargets={activeTargets}
-                textureVersion={activeTextureVersion}
-                selectedNodeId={selectedNodeId}
-                activeSlot={activeSlot}
-                hasBottom={hasBottom}
-                onSwitchSlot={handleSwitchSlot}
-                isMobile={isMobile}
-                is3DPaused={is3DPaused}
-                onSelectLayer={(id) => {
-                  if (activeSlot === 'bottom') setSelectedBottomLayerId(id);
-                  else setSelectedLayerId(id);
-                  setEditingMask(false);
-                }}
-                onSelectNode={setSelectedNodeId}
-                onUpdateLayer={updateLayer}
-                onCreateLayer={createLayer}
-                onBrushStroke={handleBrushStroke}
-                onSampleColor={(hex) => {
-                  setFgColor(hex);
-                  setTool('brush');
-                  showToast(`Sampled ${hex}`);
-                }}
-                onUpdateScene={handleUpdateScene}
-                onDropFiles={handleFilesImport}
-                onCursorMove={(x, y, panel) => {
-                  if (!isMobile) setCursorInfo({ x: Math.round(x), y: Math.round(y), panel });
-                }}
-                onBeginHistoryBatch={() => pushHistory()}
-              />
-            </div>
-          )}
         </div>
 
-        {/* Right Substance-style Studio Inspector (full-width pane on mobile tab) */}
+        {/* Right LiveDrape Contextual Details + Layers + Scene Inspector */}
         {showInspector && (
-          <aside className="inspector" aria-label="Studio inspector">
+          <aside className="inspector" aria-label="Properties inspector">
             <div className="inspector-tabs">
+              <button
+                id="tab-details"
+                className={`inspector-tab ${effectiveInspectorTab === 'details' ? 'active' : ''}`}
+                onClick={() => setInspectorTab('details')}
+              >
+                <Scissors size={12} /> Details
+              </button>
               <button
                 id="tab-layers"
                 className={`inspector-tab ${effectiveInspectorTab === 'layers' ? 'active' : ''}`}
@@ -1619,6 +1817,22 @@ export function App() {
                 <Sliders size={12} /> Scene
               </button>
             </div>
+
+            {effectiveInspectorTab === 'details' && (
+              <InspectorDetails
+                doc={patternDoc}
+                selection={patternSelection}
+                scene={scene}
+                fabricState={fabricState}
+                unit={unit}
+                onSelect={setPatternSelection}
+                onUpdateDoc={setPatternDoc}
+                onUpdateScene={handleUpdateScene}
+                onChangeFabricState={handleChangeFabricState}
+                onNotify={showToast}
+                onUploadPrint={() => fileInputRef.current?.click()}
+              />
+            )}
 
             {effectiveInspectorTab === 'layers' && (
               <>
@@ -1758,7 +1972,15 @@ export function App() {
           onClick={() => handleMobileTab('2d')}
         >
           <Square size={16} />
-          <span>2D UV</span>
+          <span>Pattern</span>
+        </button>
+        <button
+          id="mobile-tab-details"
+          className={`mobile-nav-btn ${mobileTab === 'details' ? 'active' : ''}`}
+          onClick={() => handleMobileTab('details')}
+        >
+          <Scissors size={16} />
+          <span>Details</span>
         </button>
         <button
           id="mobile-tab-layers"
@@ -1767,14 +1989,6 @@ export function App() {
         >
           <LayersIcon size={16} />
           <span>Layers</span>
-        </button>
-        <button
-          id="mobile-tab-props"
-          className={`mobile-nav-btn ${mobileTab === 'props' ? 'active' : ''}`}
-          onClick={() => handleMobileTab('props')}
-        >
-          <SlidersHorizontal size={16} />
-          <span>Props</span>
         </button>
         <button
           id="mobile-tab-scene"
@@ -1861,6 +2075,9 @@ export function App() {
           onExportSvg={handleExportSvg}
           onExport3DSnapshot={handleExport3DSnapshot}
           onExportGLB={handleExportGLB}
+          onExportOBJ={handleExportOBJ}
+          onExportDXF={handleExportDXF}
+          onExportPDF={handleExportPDF}
           onSaveProjectJson={handleSaveProjectJson}
         />
       )}

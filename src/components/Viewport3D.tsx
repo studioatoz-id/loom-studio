@@ -9,19 +9,25 @@ import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
 import {
   Activity,
   Bone,
+  Camera,
   Cpu,
   FileUp,
   Grid,
+  Link2,
   Paintbrush,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
+  Ruler,
   Shirt,
   Thermometer,
   User,
+  Video,
   Wind,
 } from 'lucide-react';
+import { BODY_MEASUREMENTS } from '../types/pattern';
+import type { SimStatus } from '../types/pattern';
 import { buildRiggedGarment } from '../three/garmentBuilder';
 import type { BuiltRiggedGarment } from '../three/garmentBuilder';
 import { getFabricPBRSet } from '../three/fabricMaps';
@@ -56,6 +62,8 @@ export interface Viewport3DHandle {
   exportGLB: (filename: string) => void;
   importMotionFile: (file: File) => Promise<void>;
   resetCloth: () => void;
+  triggerUnsewnDrape: () => void;
+  recordTurntableVideo: () => void;
   scrubMotion: (norm01: number) => void;
   runDirectedPrompt: (prompt: string) => { summary: string; suggestedWind?: number };
 }
@@ -66,6 +74,8 @@ interface Viewport3DProps {
   textureVersion: number;
   bottomTextureTargets: CompositeTargets;
   bottomTextureVersion: number;
+  resolvedTheme?: 'light' | 'dark';
+  simStatus?: SimStatus;
   onUpdateScene: (patch: Partial<SceneSettings>) => void;
   onPaint3DStroke: (
     uv0: { u: number; v: number },
@@ -84,21 +94,24 @@ interface Viewport3DProps {
   paused?: boolean;
 }
 
-function createBackdropGradientStyle(preset: SceneSettings['backdrop']): string {
+function createBackdropGradientStyle(preset: SceneSettings['backdrop'], resolvedTheme: 'light' | 'dark' = 'light'): string {
   if (preset === 'cyclorama') {
-    return 'radial-gradient(circle at 50% 42%, #f1f2f5 0%, #d4d7de 70%, #b8bcc5 100%)';
+    return 'radial-gradient(circle at 50% 42%, #f5f5f3 0%, #e7e7e3 70%, #d9d9d4 100%)';
   }
   if (preset === 'crimson-stage') {
     return 'radial-gradient(circle at 50% 42%, #4a121b 0%, #260a10 60%, #120508 100%)';
   }
   if (preset === 'transparent') {
-    return 'repeating-conic-gradient(#242429 0% 25%, #1c1c20 0% 50%) 50% / 20px 20px';
+    return 'repeating-conic-gradient(#d8d8d5 0% 25%, #ecece9 0% 50%) 50% / 20px 20px';
   }
   if (preset === 'charcoal') {
     return 'radial-gradient(circle at 50% 38%, #282a30 0%, #1a1b20 65%, #121316 100%)';
   }
-  // studio-grid (inspired by dark CAD mannequin reference!)
-  return 'radial-gradient(circle at 50% 42%, #3a3e46 0%, #2a2d34 62%, #1d2026 100%)';
+  if (resolvedTheme === 'light') {
+    return 'radial-gradient(circle at 50% 40%, #f4f4f1 0%, #e9e9e5 68%, #deded9 100%)';
+  }
+  // studio-grid (dark mode)
+  return 'radial-gradient(circle at 50% 42%, #2a2d34 0%, #1e2025 65%, #16171b 100%)';
 }
 
 export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
@@ -108,6 +121,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     textureVersion,
     bottomTextureTargets,
     bottomTextureVersion,
+    resolvedTheme = 'light',
+    simStatus = 'settled',
     onUpdateScene,
     onPaint3DStroke,
     onTriggerMotionUpload,
@@ -123,6 +138,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const [hoveredPanel, setHoveredPanel] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [detectedGpuTier, setDetectedGpuTier] = useState<string>('pending');
+  const [showMeasure3D, setShowMeasure3D] = useState(false);
+  const [showSeams3D, setShowSeams3D] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
   const pausedRef = useRef(paused);
   const texturesDirtyRef = useRef(false);
   const bottomTexturesDirtyRef = useRef(false);
@@ -338,6 +357,47 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     resetCloth: () => {
       threeRef.current?.garment?.clothController.reset();
       threeRef.current?.garment?.bottomPart?.clothController.reset();
+    },
+    triggerUnsewnDrape: () => {
+      threeRef.current?.garment?.clothController.triggerUnsewnDrape(0.044);
+      onUpdateScene({ clothSim: { ...scene.clothSim, enabled: true } });
+    },
+    recordTurntableVideo: () => {
+      const ctx = threeRef.current;
+      if (!ctx || isRecording) return;
+      const canvas = ctx.renderer.domElement;
+      if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+        onNotify('Video recording not supported in this browser');
+        return;
+      }
+      try {
+        const stream = canvas.captureStream(30);
+        const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+        const chunks: Blob[] = [];
+        rec.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+        rec.onstop = () => {
+          const blob = new Blob(chunks, { type: 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'loomstudio-turntable.webm';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          setIsRecording(false);
+          onUpdateScene({ turntable: false });
+          onNotify('Saved 4s turntable video (.webm)');
+        };
+        setIsRecording(true);
+        onUpdateScene({ turntable: true });
+        rec.start();
+        onNotify('Recording 4s turntable video…');
+        window.setTimeout(() => rec.stop(), 4000);
+      } catch {
+        setIsRecording(false);
+        onNotify('Could not start video recording');
+      }
     },
     scrubMotion: (norm01: number) => {
       scrubRef.current = norm01;
@@ -1300,7 +1360,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       ref={containerRef}
       className="viewport-pane"
       style={{
-        background: createBackdropGradientStyle(scene.backdrop),
+        background: createBackdropGradientStyle(scene.backdrop, resolvedTheme),
         cursor: scene.paintOn3D ? 'crosshair' : 'grab',
       }}
     >
@@ -1553,37 +1613,186 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </button>
       </div>
 
-      {/* Bottom HUD: Camera views + synced resolution readout */}
-      <div className="viewport-hud-bottom">
-        <div className="hud-pill hud-pill-scroll">
-          {(['hero', 'front', 'torso', 'pants', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
-            <button
-              key={preset}
-              id={`btn-cam-${preset}`}
-              className="hud-btn"
-              onClick={() => applyCameraPreset(preset)}
-            >
-              {preset === 'hero' ? '3/4' : preset.charAt(0).toUpperCase() + preset.slice(1)}
-            </button>
-          ))}
-          <button
-            className="hud-btn"
-            onClick={() => {
-              if (threeRef.current?.garment) threeRef.current.garment.root.rotation.y = 0;
-              applyCameraPreset('hero');
-            }}
-            title="Reset camera"
-          >
-            <RotateCcw size={11} />
-          </button>
+      {/* 3D Measurement Overlay (LiveDrape Measure toggle) */}
+      {showMeasure3D && (
+        <div className="ld-measure-overlay">
+          <div className="ld-measure-title">
+            {BODY_MEASUREMENTS[scene.bodyType].label}
+          </div>
+          <div className="ld-measure-grid">
+            <span>Chest <strong>{BODY_MEASUREMENTS[scene.bodyType].chestCm} cm</strong></span>
+            <span>Waist <strong>{BODY_MEASUREMENTS[scene.bodyType].waistCm} cm</strong></span>
+            <span>Hip <strong>{BODY_MEASUREMENTS[scene.bodyType].hipCm} cm</strong></span>
+            <span>Shoulder <strong>{BODY_MEASUREMENTS[scene.bodyType].shoulderCm} cm</strong></span>
+          </div>
         </div>
+      )}
 
-        <div className="hud-pill">
-          <span className="hud-label" style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5 }}>
-            {hoveredPanel ? panelLabels[hoveredPanel] || hoveredPanel : `${scene.textureQuality}px UV`}
+      {/* Bottom-left LiveDrape Status Badge + Hint */}
+      <div className="ld-3d-status-wrap">
+        <div className="ld-3d-hint desktop-only">
+          Drag to turn the view · Scroll to zoom · {scene.clothSim.enabled ? 'Live cloth active' : 'Static fit'}
+        </div>
+        <div className={`ld-status-badge ${simStatus}`}>
+          <span className="ld-status-dot" />
+          <span>
+            {simStatus === 'simulating'
+              ? 'Simulating'
+              : simStatus === 'unsewn'
+              ? 'Unsewn · press Simulate'
+              : simStatus === 'paused'
+              ? 'Paused'
+              : 'Settled'}
           </span>
         </div>
       </div>
+
+      {/* LiveDrape Floating Bottom-Center 3D Toolbar */}
+      <div className="ld-floating-bar ld-3d-bar">
+        <div style={{ position: 'relative' }}>
+          <button
+            id="btn-3d-viewfrom"
+            className={`ld-ib ${viewMenuOpen ? 'on' : ''}`}
+            onClick={() => setViewMenuOpen((v) => !v)}
+            title="View from (camera presets)"
+          >
+            <Camera size={15} />
+          </button>
+          {viewMenuOpen && (
+            <div className="ld-popover ld-cam-pop">
+              <div className="ld-pop-label">View from</div>
+              {(['hero', 'front', 'torso', 'pants', 'back', 'left', 'right', 'collar'] as CameraPresetId[]).map((preset) => (
+                <button
+                  key={preset}
+                  id={`btn-cam-${preset}`}
+                  className="ld-pop-item"
+                  onClick={() => {
+                    applyCameraPreset(preset);
+                    setViewMenuOpen(false);
+                  }}
+                >
+                  {preset === 'hero' ? '3/4 Studio' : preset.charAt(0).toUpperCase() + preset.slice(1)}
+                </button>
+              ))}
+              <div className="ld-pop-sep" />
+              <button
+                className="ld-pop-item"
+                onClick={() => {
+                  if (threeRef.current?.garment) threeRef.current.garment.root.rotation.y = 0;
+                  applyCameraPreset('hero');
+                  setViewMenuOpen(false);
+                }}
+              >
+                <RotateCcw size={13} /> Reset camera
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          id="btn-3d-measure"
+          className={`ld-ib ${showMeasure3D ? 'on' : ''}`}
+          onClick={() => setShowMeasure3D((v) => !v)}
+          title="Toggle body & garment measurements"
+        >
+          <Ruler size={15} />
+        </button>
+
+        <button
+          id="btn-3d-seams"
+          className={`ld-ib ${showSeams3D ? 'on' : ''}`}
+          onClick={() => {
+            const next = !showSeams3D;
+            setShowSeams3D(next);
+            const ctx = threeRef.current;
+            if (ctx) {
+              ctx.material.wireframe = next;
+              ctx.bottomMaterial.wireframe = next;
+              ctx.material.needsUpdate = true;
+              ctx.bottomMaterial.needsUpdate = true;
+            }
+            onNotify(next ? 'Showing 3D cloth mesh & seam topology' : 'Hidden 3D mesh wireframe');
+          }}
+          title="Show 3D seams & cloth mesh topology"
+        >
+          <Link2 size={15} />
+        </button>
+
+        <button
+          id="btn-3d-pose"
+          className={`ld-ib ${scene.motionPlaying ? 'on' : ''}`}
+          onClick={() => onUpdateScene({ motionPlaying: !scene.motionPlaying, pose: scene.pose === 'a-pose' ? 'walk' : scene.pose })}
+          title="Toggle pose & walking motion"
+        >
+          <Activity size={15} />
+        </button>
+
+        <div className="ld-bar-sep" />
+
+        <button
+          id="btn-3d-picture"
+          className="ld-ib"
+          onClick={() => {
+            const ctx = threeRef.current;
+            if (!ctx) return;
+            const prevAlpha = ctx.renderer.getClearAlpha();
+            ctx.renderer.render(ctx.threeScene, ctx.camera);
+            const url = ctx.renderer.domElement.toDataURL('image/png');
+            ctx.renderer.setClearAlpha(prevAlpha);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'loomstudio-render.png';
+            a.click();
+            onNotify('Captured 3D studio picture (.png)');
+          }}
+          title="Take a studio picture (PNG)"
+        >
+          <Camera size={15} />
+        </button>
+
+        <button
+          id="btn-3d-video"
+          className={`ld-ib ${isRecording ? 'on' : ''}`}
+          onClick={() => {
+            const ctx = threeRef.current;
+            if (!ctx || isRecording) return;
+            if (typeof ctx.renderer.domElement.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+              onNotify('Video recording unavailable in this browser');
+              return;
+            }
+            const stream = ctx.renderer.domElement.captureStream(30);
+            const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+            const chunks: Blob[] = [];
+            rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+            rec.onstop = () => {
+              const blob = new Blob(chunks, { type: 'video/webm' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'loomstudio-turntable.webm';
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1500);
+              setIsRecording(false);
+              onUpdateScene({ turntable: false });
+              onNotify('Saved 4s turntable video (.webm)');
+            };
+            setIsRecording(true);
+            onUpdateScene({ turntable: true });
+            rec.start();
+            onNotify('Recording 4s turntable video…');
+            window.setTimeout(() => rec.stop(), 4000);
+          }}
+          title="Record 4s turntable video (.webm)"
+        >
+          <Video size={15} />
+        </button>
+      </div>
+
+      {hoveredPanel && (
+        <div className="ld-panel-hover-pill">
+          {panelLabels[hoveredPanel] || hoveredPanel}
+        </div>
+      )}
     </div>
   );
 });

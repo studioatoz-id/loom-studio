@@ -1900,6 +1900,66 @@ export class NeDOClothController {
     return this.active;
   }
 
+  /**
+   * Gently expands free garment vertices outward along their rest normals so users
+   * can watch the sewing springs pull the panels tightly onto the body during draping.
+   */
+  triggerUnsewnDrape(spreadMeters = 0.042): void {
+    if (!this.initialized) this.reset();
+    for (let i = 0; i < this.simCount; i++) {
+      if (this.invMass[i] === 0) continue;
+      const i3 = i * 3;
+      const nx = this.simNormals[i3];
+      const ny = this.simNormals[i3 + 1];
+      const nz = this.simNormals[i3 + 2];
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      const scale = spreadMeters * (0.4 + 0.6 * (1 - clamp(this.tetherW[i], 0, 1)));
+      this.simPos[i3] += (nx / nLen) * scale;
+      this.simPos[i3 + 1] += (ny / nLen) * scale * 0.25 + 0.012;
+      this.simPos[i3 + 2] += (nz / nLen) * scale;
+      this.prevPos[i3] = this.simPos[i3];
+      this.prevPos[i3 + 1] = this.simPos[i3 + 1];
+      this.prevPos[i3 + 2] = this.simPos[i3 + 2];
+      this.vel[i3] = 0;
+      this.vel[i3 + 1] = 0;
+      this.vel[i3 + 2] = 0;
+    }
+    this.flushToRenderMeshes();
+  }
+
+  /** Pulls cloth vertices near a world-space grab point toward a target world position. */
+  pullAtWorldPoint(grabLocal: THREE.Vector3, targetLocal: THREE.Vector3, radius = 0.14): boolean {
+    if (!this.initialized || this.simCount === 0) return false;
+    const dx = targetLocal.x - grabLocal.x;
+    const dy = targetLocal.y - grabLocal.y;
+    const dz = targetLocal.z - grabLocal.z;
+    const r2 = radius * radius;
+    let moved = false;
+    for (let i = 0; i < this.simCount; i++) {
+      if (this.invMass[i] === 0) continue;
+      const i3 = i * 3;
+      const qx = this.simPos[i3] - grabLocal.x;
+      const qy = this.simPos[i3 + 1] - grabLocal.y;
+      const qz = this.simPos[i3 + 2] - grabLocal.z;
+      const d2 = qx * qx + qy * qy + qz * qz;
+      if (d2 >= r2) continue;
+      const w = 1 - Math.sqrt(d2) / radius;
+      const falloff = w * w * 0.52;
+      this.simPos[i3] += dx * falloff;
+      this.simPos[i3 + 1] += dy * falloff;
+      this.simPos[i3 + 2] += dz * falloff;
+      this.vel[i3] *= 0.4;
+      this.vel[i3 + 1] *= 0.4;
+      this.vel[i3 + 2] *= 0.4;
+      moved = true;
+    }
+    if (moved) {
+      this.recomputeSmoothSimNormals(this.simPos, this.simNormals);
+      this.flushToRenderMeshes();
+    }
+    return moved;
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.webgpuBackend) {
